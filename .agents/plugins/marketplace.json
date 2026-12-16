@@ -1,0 +1,20 @@
+{
+  "name": "nostr-agent-marketplace",
+  "interface": {
+    "displayName": "nostr-agent"
+  },
+  "plugins": [
+    {
+      "name": "nostr-agent",
+      "source": {
+        "source": "local",
+        "path": "./"
+      },
+      "policy": {
+        "installation": "AVAILABLE",
+        "authentication": "ON_INSTALL"
+      },
+      "category": "Developer Tools"
+    }
+  ]
+}

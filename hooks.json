@@ -1,0 +1,11 @@
+{
+  "nostr-agent-antigravity-rules": {
+    "SessionStart": [
+      {
+        "type": "command",
+        "command": "node ./hooks/session-start.mjs antigravity",
+        "timeout": 10
+      }
+    ]
+  }
+}

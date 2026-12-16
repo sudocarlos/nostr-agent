@@ -1,0 +1,21 @@
+{
+  "name": "nostr-agent",
+  "version": "0.1.0",
+  "author": {
+    "name": "sudocarlos",
+    "url": "https://github.com/sudocarlos"
+  },
+  "description": "Multi-harness Nostr knowledge pack: rules, protocol/git/security/DM skills, ngitscout, and nostrctl CLI.",
+  "license": "MIT",
+  "hooks": "./hooks/claude-code-hooks.json",
+  "keywords": [
+    "nostr",
+    "nip34",
+    "grasp",
+    "ngit",
+    "nak",
+    "nostr-security",
+    "blossom",
+    "ngitscout"
+  ]
+}

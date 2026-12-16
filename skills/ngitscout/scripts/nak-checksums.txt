@@ -1,0 +1,18 @@
+# nak binary checksum pins for ngitscout fresh (bootstrap trust anchor).
+#
+# Upstream (github.com/fiatjaf/nak) publishes NO checksum file, signatures,
+# or artifact attestations for its release binaries, so this file pins the
+# SHA-256 digests computed at review time (2026-11-17) from a fresh download
+# of each asset, verified to be valid Go ELF binaries for the target arch.
+#
+# Release: https://github.com/fiatjaf/nak/releases/tag/v0.22.3
+# Release source commit (target_commitish): a3b1237bb5325a21a01c132fb53bb615789c4242
+# Asset naming: nak-nodb-<ver>-<goos>-<goarch>
+#
+# Update procedure: download the new release asset from GitHub, review
+# changes in the nak repo, recompute SHA-256, and replace the line below
+# together with NAK_VERSION in nak_bootstrap.py. Never ship a digest you
+# did not personally compute from a verified download.
+
+a0d2b7be59572cddeb63f216fd5b0d4b63f73b4a0ae2216114ffc35a3e6c4b2b  nak-nodb-v0.22.3-linux-amd64
+24c79abcfc6360e41b83422302e07e202a8c5d988f68dfb7fd41567eeab26375  nak-nodb-v0.22.3-linux-arm64

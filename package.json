@@ -1,0 +1,8 @@
+{
+  "name": "nostr-agent",
+  "version": "0.1.0",
+  "description": "Multi-harness Nostr knowledge pack: rules, protocol/git/security/DM skills, ngitscout, and nostrctl CLI.",
+  "type": "module",
+  "main": ".opencode/plugins/nostr-agent.js",
+  "license": "MIT"
+}
