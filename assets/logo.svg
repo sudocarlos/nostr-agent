@@ -1,0 +1,64 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512" role="img" aria-label="nostr-agent logo">
+  <!-- Faceted Nostr-purple ostrich with structurally aligned >_ terminal prompt cutout -->
+  <g shape-rendering="geometricPrecision">
+    <!-- Crown & forehead plates (aligned flush with top of >) -->
+    <polygon points="234,98 180,124 206,134" fill="#B56BFF"/>
+    <polygon points="234,98 206,134 228,134" fill="#C482FF"/>
+    <polygon points="234,98 228,134 302,122" fill="#D19BFF"/>
+
+    <!-- Back-of-head & cheek plates (right edges form the inner > boundary) -->
+    <polygon points="180,124 206,134 188,166" fill="#A855F7"/>
+    <polygon points="206,134 240,168 188,166" fill="#C280FF"/>
+    <polygon points="188,166 240,168 206,202" fill="#D59EFF"/>
+    <polygon points="180,124 188,166 160,192" fill="#9333EA"/>
+    <polygon points="160,192 188,166 206,202" fill="#A044F5"/>
+    <polygon points="160,192 206,202 206,224" fill="#8527E0"/>
+
+    <!-- Forehead & upper beak plates (left edge forms outer >, bottom edge forms top of _) -->
+    <polygon points="228,134 302,122 262,168" fill="#BD75FF"/>
+    <polygon points="302,122 318,158 262,168" fill="#D6A2FF"/>
+    <polygon points="262,168 318,158 310,188" fill="#B56BFF"/>
+    <polygon points="262,168 310,188 264,188" fill="#A449F6"/>
+    <!-- Bright lavender-white upper beak highlight -->
+    <polygon points="318,158 346,173 310,188" fill="#DFB8FF"/>
+    <polygon points="346,173 378,194 310,188" fill="#F3EAFF"/>
+    <!-- Front beak tip (closes right edge of _) -->
+    <polygon points="310,188 378,194 368,202 310,202" fill="#B25DF9"/>
+
+    <!-- Bridge plate between > and _ (flush with outer lower > and left edge of _) -->
+    <polygon points="262,168 264,188 264,202 228,202" fill="#9635EE"/>
+
+    <!-- Lower jaw & chin plates (top edge forms bottom of > and _) -->
+    <polygon points="206,202 228,202 206,224" fill="#8E30EB"/>
+    <polygon points="228,202 264,202 264,232 206,224" fill="#9C3EF2"/>
+    <polygon points="264,202 310,202 314,212 264,232" fill="#8628E2"/>
+    <polygon points="310,202 368,202 314,212" fill="#7B20D4"/>
+
+    <!-- Neck plates -->
+    <polygon points="160,192 206,224 188,272" fill="#8B2CE8"/>
+    <polygon points="206,224 250,331 215,331 188,272" fill="#9333EA"/>
+    <polygon points="206,224 264,232 257,260" fill="#7A1FD1"/>
+    <polygon points="206,224 257,260 292,350 250,331" fill="#C786FF"/>
+    <polygon points="215,331 250,331 235,391 200,372" fill="#7C2AE8"/>
+    <polygon points="250,331 292,350 272,410 235,391" fill="#9D3DF2"/>
+
+    <!-- Faceted geometric AI sparkles (✨) matching the ostrich's angular polygon style -->
+    <!-- Primary sparkle centered at (172, 332), R=25, r=6.5 -->
+    <polygon points="172,307 178.5,325.5 172,332 165.5,325.5" fill="#F3EAFF"/>
+    <polygon points="172,332 178.5,325.5 197,332 178.5,338.5" fill="#D59EFF"/>
+    <polygon points="172,332 178.5,338.5 172,357 165.5,338.5" fill="#A855F7"/>
+    <polygon points="172,332 165.5,338.5 147,332 165.5,325.5" fill="#DFB8FF"/>
+
+    <!-- Upper medium sparkle centered at (156, 286), R=15, r=4 -->
+    <polygon points="156,271 160,282 156,286 152,282" fill="#F3EAFF"/>
+    <polygon points="156,286 160,282 171,286 160,290" fill="#D59EFF"/>
+    <polygon points="156,286 160,290 156,301 152,290" fill="#A855F7"/>
+    <polygon points="156,286 152,290 141,286 152,282" fill="#DFB8FF"/>
+
+    <!-- Outer small sparkle centered at (130, 314), R=10, r=2.8 -->
+    <polygon points="130,304 132.8,311.2 130,314 127.2,311.2" fill="#E9D5FF"/>
+    <polygon points="130,314 132.8,311.2 140,314 132.8,316.8" fill="#C084FC"/>
+    <polygon points="130,314 132.8,316.8 130,324 127.2,316.8" fill="#9333EA"/>
+    <polygon points="130,314 127.2,316.8 120,314 127.2,311.2" fill="#D59EFF"/>
+  </g>
+</svg>

@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="assets/logo.svg" alt="nostr-agent logo" width="160" />
+</p>
+
 # nostr-agent
 
 A standalone, multi-harness Nostr plugin — rules, protocol/git/security/DM skills, Nostr-first open-source scouting (`ngitscout`), and a stdlib+`nak` CLI (`nostrctl`) — for agents developing for and using Nostr.
