@@ -35,12 +35,12 @@ python3 scripts/nostrctl.py fetch <owner-npub> --kind 1 -n 20 --relay <owner-rel
 
 ## 3. Persona synthesis ("Roast-to-Bootstrap")
 
-Read the raw `kind:0` and `kind:1` JSONL directly to spot bio clichés, posting hours, `gm`/reply ratios, and recurring obsessions. Pitch **3–4 distinct archetypes** directly (no calibration sliders) and let the owner pick or remix:
+Read the raw `kind:0` and `kind:1` JSONL directly to spot bio clichés, posting hours, `gm`/reply ratios, and recurring obsessions. Pitch **3–4 distinct archetypes** directly (no calibration sliders) — present them via your choice UI without manual numbering, with each archetype's full draft `about` inline so the owner can pick or remix:
 
 1. **The Foil / Exhausted Intern** — opposite energy to the owner (e.g., holding their keys so they stop shipping broken NIPs at 2am).
 2. **The Inside-Joke Sidekick** — riffs on their top 2–3 recurring topics, slang, or posting habits.
 3. **The Niche Mascot** — a character drawn from their corner of Nostr (e.g., a sentient relay daemon or zaps accountant).
-4. **The Straight Man** — a clean, joke-free utilitarian option (`Bot operated by nostr:npub1...`).
+4. **Boring** — a clean, joke-free utilitarian option (`Bot operated by nostr:npub1...`).
 
 For each pitch, draft the proposed `kind:0` fields:
 - `name` and `display_name`
@@ -49,16 +49,17 @@ For each pitch, draft the proposed `kind:0` fields:
 
 ### Optional avatar (`picture`)
 
-After the owner picks a persona, offer an avatar (prefer PNG so Blossom servers and mobile Nostr clients render it reliably):
-1. **Image-generation tool (preferred, when available):** Generate a `1:1` square PNG matching the chosen archetype — bold mascot or emblem, centered for a circular crop, no tiny text — save to `./avatar.png`, and preview it with the owner.
-2. **SVG fallback (when no image generator is available):** Author a clean `512x512` geometric/mascot `./avatar.svg` matching the persona and rasterize to PNG with an available local converter (for example `rsvg-convert -w 512 -h 512 avatar.svg -o avatar.png` or `magick avatar.svg -resize 512x512 avatar.png`), then preview it with the owner.
+After the owner picks a persona, offer an avatar (prefer PNG/JPEG so mobile Nostr clients render it reliably):
+1. **DiceBear PNG URL (default — works in every harness, zero tools, zero upload):** Use a deterministic PNG URL seeded from the agent's `npub` (unique per keypair; not bio-aware):
+   ```text
+   https://api.dicebear.com/9.x/bottts/png?seed=<agent-npub>&backgroundColor=1a1b26
+   ```
+   (`bottts-neutral` or `identicon` also work well; optionally download and mirror to Blossom if the owner wants Nostr-native hosting.)
+2. **Bio-aware custom avatar (when the harness has an image-generation tool):** Generate a `1:1` square image illustrating the chosen persona bio — bold mascot or emblem, centered for a circular crop, no tiny text — preview it with the owner, ask for their Blossom server URL (`https://...`), and upload:
+   ```sh
+   python3 scripts/nostrctl.py blossom-upload ./avatar.png https://blossom.example --nsec-file <0600-path>
+   ```
 3. **Owner-supplied or skip:** Use an image path or `https://` URL provided by the owner, or omit `picture`.
-
-Once approved, ask for the owner's Blossom server URL (`https://...`), upload the PNG, and put the returned URL in `kind:0`'s `picture` field:
-
-```sh
-python3 scripts/nostrctl.py blossom-upload ./avatar.png https://blossom.example --nsec-file <0600-path>
-```
 
 ## 4. Preview & approval gate
 
@@ -97,3 +98,5 @@ Verify every published event ID on the target relays:
 ```sh
 python3 scripts/nostrctl.py readback <event-id-1> <event-id-2> --relays <relay-1>,<relay-2>
 ```
+
+Note: relays inherited from the owner's `kind:10002` can pass read-only `probe health` while rejecting agent writes (for example paywalled relays). Drop any write-rejected relay from the agent's `kind:10002` via `nostrctl.py relay-list --remove <url>` (or mark it `read`-only) and verify again with `readback`.
