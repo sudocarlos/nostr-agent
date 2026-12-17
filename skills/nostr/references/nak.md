@@ -5,7 +5,11 @@ Why `nak` saves tokens and avoids bugs: every subcommand executes a complete Nos
 ## Key custody & version
 
 - Check version with `nak --version`.
-- Pass signing keys via `NOSTR_SECRET_KEY` (environment) or a `0600` file via `nostrctl.py --nsec-file <path>` — never pass `nsec` on command-line arguments where shell history or logs capture it.
+- Pass signing keys via `NOSTR_SECRET_KEY` (environment) or a `0600` file via `nostrctl.py --nsec-file <path>` — never pass `nsec` on command-line arguments where shell history or logs capture it. To load a `0600` key file into `NOSTR_SECRET_KEY` for `nak event` without subshells or stdout exposure:
+  ```sh
+  IFS= read -r NOSTR_SECRET_KEY < /path/to/0600/agent.nsec
+  export NOSTR_SECRET_KEY
+  ```
 - Avoid `nak key default` in shared logs (it prints the raw secret key).
 - Local-only signing test: `nak event -c 'msg' -k 1` with **no** relay argument prints the signed event JSON without publishing.
 - Verify any event on stdin: `nak verify` checks NIP-01 ID and Schnorr signature.
