@@ -29,7 +29,7 @@ Load for any protocol-level Nostr task: events, event kinds, NIP compliance, rel
 ## Core CLI tooling (`nak` + `nostrctl.py`)
 
 Prefer `nak` one-liners and `scripts/nostrctl.py` over ad-hoc inline scripts (requires `nak` on `PATH`; check with `nak --version`).
-- **First-use identity:** Check `python3 scripts/nostrctl.py identity show`. If unconfigured, follow the operator first-use custody flow in `rules/AGENTS.md` (`identity init --generate|--nsec-file|--bunker-file`).
+- **First-use identity:** Check `python3 scripts/nostrctl.py identity show`. If unconfigured, follow the operator first-use custody flow in `rules/AGENTS.md` (`identity init --generate|--nsec-file|--bunker-file`). To bootstrap a new agent's public profile (`kind:0`, `kind:10002`, `kind:3`) from the owner's `npub`, see `references/profile-bootstrap.md`.
 - **Consolidated CLI:** Run `python3 scripts/nostrctl.py --help` (and `<subcmd> --help`) for all 12 subcommands (`identity`, `hex`, `fetch`, `republish`, `patch`, `readback`, `relay-list`, `probe nip11|health`, `crawl`, `verify-ids`, `blossom-upload`), flags (`--dry-run`, `--json`, `--nsec-file`, `--debug`), and examples.
 - **Blossom BUD-11 auth:** `Authorization: Nostr <token>` must use **standard base64 with `=` padding** (many servers reject base64url or unpadded tokens). Verify every upload with a `GET /<sha256>` hash round-trip.
 
@@ -38,6 +38,7 @@ See `references/nak.md` for `nak` gotchas (`stdin=DEVNULL`, repeated `-k`, `-t k
 ## Supporting references (relative to this skill)
 
 - `references/nak.md` — full `nak` cheat sheet, profile/contact-list edits, and verified gotchas.
+- `references/profile-bootstrap.md` — zero-code workflow to bootstrap a new agent's `kind:0` persona, `kind:10002` relays, and `kind:3` follows from the owner's `npub`.
 - `references/nip44-59-encryption.md` — NIP-44 encryption, NIP-59 gift wraps, and encrypt-to-self patterns.
 - `references/zaps-nwc.md` — NIP-57 zap flow, mandatory BOLT11 amount vetting, and NIP-47 wallet custody.
 - `references/blossom-security.md` — BUD-04 `PUT /mirror` SSRF matrix, operator checklist, and audit method.
