@@ -15,6 +15,7 @@ Subcommands:
   nostrctl crawl ...                      kind-30617 crawl via nak + Python dedupe
   nostrctl verify-ids <file.jsonl>        NIP-01 SHA-256 canonical event-ID spot-check
   nostrctl blossom-upload <file> <url>    BUD-11 padded-base64 PUT /upload + GET hash verify
+  nostrctl git list|status|verify         reconcile NIP-34 proposals/issues, publish status, verify GRASP sync
 
 Design rules:
 - 100% Python stdlib + `nak` binary on PATH (zero third-party Python dependencies).
@@ -44,10 +45,14 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-VERSION = "0.2.0"
+VERSION = "0.3.0"
 UA = f"nostrctl/{VERSION} (stdlib; nak-first)"
 CHARSET = "qpzry9x8gf2tvdw0s3jn54khce6mua7l"
 DEFAULT_RELAYS = ["wss://relay.primal.net", "wss://relay.snort.social"]
+DEFAULT_GRASP_RELAYS = ["wss://relay.ngit.dev", "wss://gitnostr.com"]
+NIP34_STATUS_KINDS = {"open": 1630, "applied": 1631, "closed": 1632, "draft": 1633}
+NIP34_KIND_TO_STATUS = {v: k for k, v in NIP34_STATUS_KINDS.items()}
+GITANO_NSITE_BASE = "https://36j5hgdu9ox7cjssae4rk1mc9fqb1ibd6ibbmi9h1fzzr095skgitano.nsite.lol"
 MAX_ALLOWLIST = 20
 MAX_SEEN_IDS = 10000
 MAX_THREAD_CONTEXT = 10
@@ -1838,6 +1843,509 @@ def cmd_reply(args):
         print(f"sent {result['mode']} reply id={result['id']} relays={','.join(relays)}")
 
 
+# ---------- NIP-34 git helpers (list, status, verify) ----------
+
+
+def _is_hex64(value):
+    if not isinstance(value, str) or len(value) != 64:
+        return False
+    try:
+        bytes.fromhex(value)
+        return True
+    except ValueError:
+        return False
+
+
+def parse_repo_atag(atag):
+    raw = (atag or "").strip()
+    parts = raw.split(":", 2)
+    if len(parts) != 3 or parts[0] != "30617" or not parts[2]:
+        raise ValueError("repo coordinate must be 30617:<owner-hex-or-npub>:<repo>")
+    owner_hex = npub_to_hex(parts[1])
+    repo_id = parts[2]
+    return owner_hex, repo_id, f"30617:{owner_hex}:{repo_id}"
+
+
+def repo_viewer_urls(owner_hex, repo_id):
+    npub = hex_to_npub(owner_hex)
+    quoted = urllib.parse.quote(repo_id, safe="")
+    return {
+        "gitano": f"{GITANO_NSITE_BASE}/{npub}/{quoted}",
+        "gitworkshop": f"https://gitworkshop.dev/{npub}/{quoted}",
+        "viewsource": f"https://viewsource.win/{npub}/{quoted}",
+    }
+
+
+def extract_repo_meta(event):
+    tags = event.get("tags", []) if isinstance(event, dict) else []
+    owner_hex = (event.get("pubkey") or "").lower()
+    relays = []
+    clones = []
+    maintainers = set()
+    if _is_hex64(owner_hex):
+        maintainers.add(owner_hex)
+    name = ""
+    description = ""
+    euc = ""
+    for t in tags:
+        if not isinstance(t, list) or len(t) < 2:
+            continue
+        k = t[0]
+        if k == "relays":
+            for r in t[1:]:
+                if isinstance(r, str) and r.strip():
+                    norm = _normalize_relay_url(r)
+                    if norm.startswith(("ws://", "wss://")) and norm not in relays:
+                        relays.append(norm)
+        elif k == "clone":
+            for c in t[1:]:
+                if isinstance(c, str) and c.strip() and c.strip() not in clones:
+                    clones.append(c.strip())
+        elif k == "maintainers":
+            for m in t[1:]:
+                if isinstance(m, str) and _is_hex64(m.strip()):
+                    maintainers.add(m.strip().lower())
+        elif k == "name" and not name:
+            name = t[1]
+        elif k == "d" and not name:
+            name = t[1]
+        elif k == "description" and not description:
+            description = t[1]
+        elif k == "r" and len(t) >= 3 and t[2] == "euc" and not euc:
+            euc = t[1]
+    return {
+        "name": name,
+        "description": description,
+        "relays": relays,
+        "clones": clones,
+        "maintainers": sorted(maintainers),
+        "euc": euc,
+    }
+
+
+def _first_tag_val(tags, key):
+    for t in tags or []:
+        if isinstance(t, list) and len(t) >= 2 and t[0] == key and isinstance(t[1], str):
+            return t[1]
+    return ""
+
+
+def _status_target_root(tags):
+    fallback = ""
+    for t in tags or []:
+        if not isinstance(t, list) or len(t) < 2 or t[0] != "e":
+            continue
+        ev_id = (t[1] or "").lower()
+        if not _is_hex64(ev_id):
+            continue
+        marker = t[3] if len(t) >= 4 else ""
+        if marker == "root":
+            return ev_id
+        if not fallback:
+            fallback = ev_id
+    return fallback
+
+
+def reconcile_nip34_items(events, owner_hex, maintainers=None):
+    auth_maintainers = {owner_hex.lower()}
+    for m in maintainers or []:
+        if _is_hex64(m):
+            auth_maintainers.add(m.lower())
+
+    by_id = {}
+    for ev in events or []:
+        ev_id = (ev.get("id") or "").lower()
+        if _is_hex64(ev_id):
+            by_id[ev_id] = ev
+
+    patch_ids = {eid for eid, ev in by_id.items() if ev.get("kind") == 1617}
+    roots = {}
+    for eid, ev in by_id.items():
+        kind = ev.get("kind")
+        if kind not in (1617, 1618, 1621):
+            continue
+        tags = ev.get("tags", [])
+        if kind == 1617:
+            is_reply_patch = any(
+                isinstance(t, list)
+                and len(t) >= 2
+                and t[0] == "e"
+                and (t[1] or "").lower() in patch_ids
+                and (t[1] or "").lower() != eid
+                for t in tags
+            )
+            if is_reply_patch:
+                continue
+        item_type = {1617: "patch", 1618: "pr", 1621: "issue"}[kind]
+        subject = _first_tag_val(tags, "subject")
+        if not subject and kind == 1617:
+            for line in (ev.get("content") or "").splitlines()[:20]:
+                if line.lower().startswith("subject:"):
+                    subject = line.split(":", 1)[1].strip()[:100]
+                    break
+        if not subject:
+            first_line = (ev.get("content") or "").strip().splitlines()
+            subject = first_line[0][:100] if first_line else "(untitled)"
+        labels = [
+            t[1]
+            for t in tags
+            if isinstance(t, list) and len(t) >= 2 and t[0] == "t" and t[1]
+        ]
+        roots[eid] = {
+            "id": eid,
+            "kind": kind,
+            "type": item_type,
+            "subject": subject,
+            "pubkey": (ev.get("pubkey") or "").lower(),
+            "created_at": int(ev.get("created_at", 0)),
+            "status": "open",
+            "status_event_id": None,
+            "status_updated_at": int(ev.get("created_at", 0)),
+            "latest_tip": _first_tag_val(tags, "c") if kind == 1618 else None,
+            "labels": labels,
+        }
+
+    # Apply kind-1619 PR updates from PR author or authorized maintainer
+    pr_update_ts = {}
+    for eid, ev in by_id.items():
+        if ev.get("kind") != 1619:
+            continue
+        tags = ev.get("tags", [])
+        root_id = (_first_tag_val(tags, "E") or _status_target_root(tags)).lower()
+        if root_id not in roots or roots[root_id]["kind"] != 1618:
+            continue
+        author = (ev.get("pubkey") or "").lower()
+        if author != roots[root_id]["pubkey"] and author not in auth_maintainers:
+            continue
+        tip = _first_tag_val(tags, "c")
+        ts = (int(ev.get("created_at", 0)), eid)
+        if tip and ts > pr_update_ts.get(root_id, (-1, "")):
+            pr_update_ts[root_id] = ts
+            roots[root_id]["latest_tip"] = tip
+
+    # Reconcile latest authorized status event (1630-1633) per root
+    status_rank = {}
+    for eid, ev in by_id.items():
+        kind = ev.get("kind")
+        if kind not in NIP34_KIND_TO_STATUS:
+            continue
+        root_id = _status_target_root(ev.get("tags", []))
+        if root_id not in roots:
+            continue
+        actor = (ev.get("pubkey") or "").lower()
+        if actor != roots[root_id]["pubkey"] and actor not in auth_maintainers:
+            continue
+        rank = (int(ev.get("created_at", 0)), eid)
+        if rank > status_rank.get(root_id, (-1, "")):
+            status_rank[root_id] = rank
+            roots[root_id]["status"] = NIP34_KIND_TO_STATUS[kind]
+            roots[root_id]["status_event_id"] = eid
+            roots[root_id]["status_updated_at"] = int(ev.get("created_at", 0))
+
+    return sorted(roots.values(), key=lambda r: (-r["created_at"], r["id"]))
+
+
+def build_nip34_status_event(
+    root_id,
+    repo_atag,
+    status_name,
+    content="",
+    merge_commit=None,
+    applied_commits=None,
+    quotes=None,
+):
+    rid = (root_id or "").strip().lower()
+    if not _is_hex64(rid):
+        raise ValueError("root event ID must be 64-char hex")
+    if status_name not in NIP34_STATUS_KINDS:
+        raise ValueError(f"status must be one of: {', '.join(sorted(NIP34_STATUS_KINDS))}")
+    owner_hex, _, canonical_atag = parse_repo_atag(repo_atag)
+    kind = NIP34_STATUS_KINDS[status_name]
+    tags = [
+        ["e", rid, "", "root"],
+        ["p", owner_hex],
+        ["a", canonical_atag],
+    ]
+    if merge_commit:
+        tags.append(["merge-commit", merge_commit.strip()])
+    commits = [c.strip() for c in (applied_commits or []) if c and c.strip()]
+    if commits:
+        tags.append(["applied-as-commits"] + commits)
+    for q in quotes or []:
+        qid = (q or "").strip().lower()
+        if not _is_hex64(qid):
+            raise ValueError(f"invalid -q event ID: {q!r}")
+        tags.append(["q", qid])
+    return kind, tags, content or ""
+
+
+def parse_git_ls_remote(stdout):
+    refs = {}
+    for line in (stdout or "").splitlines():
+        parts = line.strip().split("\t", 1)
+        if len(parts) != 2:
+            continue
+        sha, ref = parts[0].strip(), parts[1].strip()
+        if ref.endswith("^{}"):
+            continue
+        refs[ref] = sha
+    return refs
+
+
+def compare_repo_state(state_event, remote_refs):
+    expected = {}
+    for t in (state_event or {}).get("tags", []):
+        if not isinstance(t, list) or len(t) < 2:
+            continue
+        ref, val = t[0], t[1]
+        if ref.startswith("refs/") and not ref.endswith("^{}"):
+            expected[ref] = val
+    missing = []
+    mismatched = []
+    for ref, sha in sorted(expected.items()):
+        actual = remote_refs.get(ref)
+        if actual is None:
+            missing.append({"ref": ref, "expected": sha})
+        elif actual != sha:
+            mismatched.append({"ref": ref, "expected": sha, "actual": actual})
+    extra = sorted(r for r in remote_refs if r.startswith("refs/") and r not in expected)
+    return {
+        "in_sync": bool(expected) and not missing and not mismatched,
+        "expected_count": len(expected),
+        "missing": missing,
+        "mismatched": mismatched,
+        "extra": extra,
+    }
+
+
+def _fetch_latest_repo_event(kind, owner_hex, repo_id, relays, timeout=45):
+    res = run_nak(
+        ["req", "-k", str(kind), "-a", owner_hex, "-d", repo_id, "-l", "20"] + relays,
+        timeout=timeout,
+        exit_on_timeout=False,
+    )
+    events = [ev for ev in parse_jsonl_events(res.stdout) if ev.get("kind") == kind]
+    if not events:
+        return None
+    events.sort(key=lambda e: (int(e.get("created_at", 0)), e.get("id", "")), reverse=True)
+    return events[0]
+
+
+def cmd_git_list(args):
+    try:
+        owner_hex, repo_id, canonical_atag = parse_repo_atag(args.repo)
+    except ValueError as e:
+        _err(str(e), code=2)
+
+    relays = parse_relays(args.relay)
+    seed_relays = relays or list(DEFAULT_GRASP_RELAYS)
+    repo_ev = _fetch_latest_repo_event(30617, owner_hex, repo_id, seed_relays, timeout=args.timeout)
+    meta = extract_repo_meta(repo_ev) if repo_ev else {"relays": [], "maintainers": [owner_hex]}
+    if not relays:
+        relays = meta["relays"] or list(DEFAULT_GRASP_RELAYS)
+
+    res = run_nak(
+        [
+            "req",
+            "-k", "1617",
+            "-k", "1618",
+            "-k", "1619",
+            "-k", "1621",
+            "-t", f"a={canonical_atag}",
+            "-l", str(args.limit),
+        ]
+        + relays,
+        timeout=args.timeout,
+        exit_on_timeout=False,
+    )
+    all_events = parse_jsonl_events(res.stdout)
+    root_ids = [
+        ev["id"]
+        for ev in all_events
+        if ev.get("kind") in (1617, 1618, 1621) and _is_hex64(ev.get("id", ""))
+    ]
+    if root_ids:
+        status_cmd = ["req", "-k", "1630", "-k", "1631", "-k", "1632", "-k", "1633"]
+        for rid in sorted(set(root_ids)):
+            status_cmd += ["-e", rid]
+        status_cmd += ["-l", str(max(args.limit, len(root_ids) * 4))] + relays
+        st_res = run_nak(status_cmd, timeout=args.timeout, exit_on_timeout=False)
+        all_events.extend(parse_jsonl_events(st_res.stdout))
+    items = reconcile_nip34_items(all_events, owner_hex, meta["maintainers"])
+    if args.type == "proposals":
+        items = [i for i in items if i["type"] in ("patch", "pr")]
+    elif args.type == "issues":
+        items = [i for i in items if i["type"] == "issue"]
+    if args.state == "open":
+        items = [i for i in items if i["status"] in ("open", "draft")]
+    elif args.state == "closed":
+        items = [i for i in items if i["status"] in ("applied", "closed")]
+
+    payload = {
+        "repo": canonical_atag,
+        "relays": relays,
+        "maintainers": meta["maintainers"],
+        "count": len(items),
+        "items": items,
+    }
+    if args.json:
+        print(json.dumps(payload, indent=1))
+    else:
+        if not items:
+            print(f"No matching NIP-34 items for {canonical_atag}")
+            return
+        for item in items:
+            print(f"{item['status']:<8} {item['type']:<6} {item['id'][:12]}  {item['subject']}")
+
+
+def cmd_git_status(args):
+    try:
+        kind, tags, content = build_nip34_status_event(
+            args.root_id,
+            args.repo,
+            args.status,
+            content=args.comment or "",
+            merge_commit=args.merge_commit,
+            applied_commits=args.applied_commit,
+            quotes=args.quote,
+        )
+        owner_hex, repo_id, canonical_atag = parse_repo_atag(args.repo)
+    except ValueError as e:
+        _err(str(e), code=2)
+
+    relays = parse_relays(args.relay)
+    if not relays:
+        if args.dry_run:
+            relays = list(DEFAULT_GRASP_RELAYS)
+        else:
+            repo_ev = _fetch_latest_repo_event(30617, owner_hex, repo_id, DEFAULT_GRASP_RELAYS, timeout=args.timeout)
+            relays = (extract_repo_meta(repo_ev)["relays"] if repo_ev else []) or list(DEFAULT_GRASP_RELAYS)
+
+    if args.dry_run:
+        plan = {
+            "dry_run": True,
+            "kind": kind,
+            "status": args.status,
+            "repo": canonical_atag,
+            "tags": tags,
+            "content": content,
+            "relays": relays,
+        }
+        print(json.dumps(plan, indent=1) if args.json else f"[dry-run] would publish kind {kind} ({args.status}) for {args.root_id[:12]} to {', '.join(relays)}")
+        return
+
+    sign_env = load_signing_env(args.nsec_file)
+    ev_args = ["event", "-k", str(kind)]
+    for t in tags:
+        ev_args += ["-t", f"{t[0]}={';'.join(t[1:])}"]
+    if content:
+        ev_args += ["-c", content]
+    ev_args += ["--auth"] + relays
+    pub = run_nak(ev_args, timeout=args.timeout, env=sign_env)
+    if pub.returncode != 0:
+        _err(pub.stderr.strip() or f"failed to publish kind-{kind} status event", code=1)
+    published = parse_jsonl_events(pub.stdout)
+    if not published or published[0].get("kind") != kind:
+        _err(f"nak event did not return a signed kind-{kind} event", code=1)
+    ev_id = published[0]["id"]
+
+    # Mandatory per-relay readback verification
+    readback = {}
+    missing_relays = []
+    for relay in relays:
+        rb = run_nak(["req", "-i", ev_id, relay], timeout=args.timeout, exit_on_timeout=False)
+        found = any(e.get("id") == ev_id for e in parse_jsonl_events(rb.stdout))
+        readback[relay] = found
+        if not found:
+            missing_relays.append(relay)
+
+    result = {
+        "id": ev_id,
+        "kind": kind,
+        "status": args.status,
+        "repo": canonical_atag,
+        "readback": readback,
+        "ok": not missing_relays,
+    }
+    if args.json:
+        print(json.dumps(result, indent=1))
+    else:
+        print(f"published kind {kind} ({args.status}) id={ev_id} verified={len(relays) - len(missing_relays)}/{len(relays)} relays")
+    if missing_relays:
+        _err(f"readback failed on relays: {', '.join(missing_relays)}", code=1)
+
+
+def cmd_git_verify(args):
+    try:
+        owner_hex, repo_id, canonical_atag = parse_repo_atag(args.repo)
+    except ValueError as e:
+        _err(str(e), code=2)
+
+    relays = parse_relays(args.relay)
+    seed_relays = relays or list(DEFAULT_GRASP_RELAYS)
+    repo_ev = _fetch_latest_repo_event(30617, owner_hex, repo_id, seed_relays, timeout=args.timeout)
+    if not repo_ev:
+        _err(f"kind-30617 announcement not found for {canonical_atag}", code=1)
+    meta = extract_repo_meta(repo_ev)
+    state_relays = relays or meta["relays"] or seed_relays
+    state_ev = _fetch_latest_repo_event(30618, owner_hex, repo_id, state_relays, timeout=args.timeout)
+    if not state_ev:
+        _err(f"kind-30618 state event not found for {canonical_atag}", code=1)
+
+    http_clones = [c for c in meta["clones"] if c.startswith(("https://", "http://"))]
+    git_bin = shutil.which("git")
+    if not git_bin:
+        _err("git not found on PATH", code=2)
+
+    servers = []
+    all_ok = bool(http_clones)
+    for url in http_clones:
+        try:
+            proc = subprocess.run(
+                [git_bin, "ls-remote", url],
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                text=True,
+                timeout=args.timeout,
+            )
+            if proc.returncode != 0:
+                servers.append({"url": url, "in_sync": False, "error": proc.stderr.strip() or f"exit {proc.returncode}"})
+                all_ok = False
+                continue
+            diff = compare_repo_state(state_ev, parse_git_ls_remote(proc.stdout))
+            servers.append({"url": url, **diff})
+            if not diff["in_sync"]:
+                all_ok = False
+        except subprocess.TimeoutExpired:
+            servers.append({"url": url, "in_sync": False, "error": f"timed out after {args.timeout}s"})
+            all_ok = False
+
+    viewers = repo_viewer_urls(owner_hex, repo_id)
+    result = {
+        "repo": canonical_atag,
+        "euc": meta["euc"],
+        "relays": state_relays,
+        "state_event_id": state_ev.get("id"),
+        "ok": all_ok,
+        "servers": servers,
+        "viewers": viewers,
+    }
+    if args.json:
+        print(json.dumps(result, indent=1))
+    else:
+        for srv in servers:
+            tag = "OK" if srv.get("in_sync") else "DRIFT"
+            detail = srv.get("error") or f"refs={srv.get('expected_count', 0)} missing={len(srv.get('missing', []))} mismatched={len(srv.get('mismatched', []))}"
+            print(f"{tag:<6} {srv['url']}  ({detail})")
+        if not http_clones:
+            print("WARN   no HTTP/GRASP clone URLs announced in kind-30617")
+        print("Viewers:")
+        for name, vurl in viewers.items():
+            print(f"  {name:<12} {vurl}")
+    if not all_ok:
+        sys.exit(1)
+
+
 # ---------- CLI wiring ----------
 
 
@@ -1939,6 +2447,12 @@ VERIFY_IDS_EXAMPLES = """Examples:
 BLOSSOM_UPLOAD_EXAMPLES = """Examples:
   nostrctl blossom-upload ./image.png https://blossom.example.com --dry-run --json
   nostrctl blossom-upload ./image.png https://blossom.example.com --nsec-file /path/to/0600.nsec
+"""
+
+GIT_EXAMPLES = """Examples:
+  nostrctl git list 30617:<owner-hex>:<repo> --state open
+  nostrctl git status <root-id> --repo 30617:<owner-hex>:<repo> --status applied --merge-commit <sha> --dry-run
+  nostrctl git verify 30617:<owner-hex>:<repo> --json
 """
 
 
@@ -2254,6 +2768,50 @@ def main(argv=None):
     p.add_argument("--json", action="store_true")
     _add_debug_flag(p)
     p.set_defaults(func=cmd_reply)
+
+    git_p = sub.add_parser(
+        "git",
+        help="NIP-34 repository triage, status publishing, and multi-GRASP verification",
+        epilog=GIT_EXAMPLES,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    _add_debug_flag(git_p)
+    git_sub = git_p.add_subparsers(dest="git_cmd", required=True)
+
+    p = git_sub.add_parser("list", help="list and reconcile NIP-34 patches, PRs, and issues")
+    p.add_argument("repo", help="repo coordinate 30617:<owner-hex-or-npub>:<repo>")
+    p.add_argument("--relay", action="append", help="relay URL(s) (defaults to repo kind-30617 relays)")
+    p.add_argument("--type", choices=["all", "proposals", "issues"], default="all")
+    p.add_argument("--state", choices=["open", "closed", "all"], default="open")
+    p.add_argument("-n", "--limit", type=int, default=200)
+    p.add_argument("--timeout", type=int, default=45)
+    p.add_argument("--json", action="store_true")
+    _add_debug_flag(p)
+    p.set_defaults(func=cmd_git_list)
+
+    p = git_sub.add_parser("status", help="publish NIP-34 status event (1630-1633) with multi-relay readback")
+    p.add_argument("root_id", help="64-char hex root event ID of the patch, PR, or issue")
+    p.add_argument("--repo", required=True, help="repo coordinate 30617:<owner-hex-or-npub>:<repo>")
+    p.add_argument("--status", choices=["open", "applied", "closed", "draft"], required=True)
+    p.add_argument("--merge-commit", help="merge commit SHA (for --status applied)")
+    p.add_argument("--applied-commit", action="append", help="applied commit SHA (repeatable)")
+    p.add_argument("-q", "--quote", action="append", help="merged patch event ID to quote (repeatable)")
+    p.add_argument("-c", "--comment", default="", help="optional resolution/status message")
+    p.add_argument("--relay", action="append", help="target relay URL(s) (defaults to repo kind-30617 relays)")
+    p.add_argument("--nsec-file", help="path to 0600 key file for signing")
+    p.add_argument("--timeout", type=int, default=45)
+    p.add_argument("--dry-run", action="store_true")
+    p.add_argument("--json", action="store_true")
+    _add_debug_flag(p)
+    p.set_defaults(func=cmd_git_status)
+
+    p = git_sub.add_parser("verify", help="verify kind-30618 refs match git ls-remote across GRASP servers")
+    p.add_argument("repo", help="repo coordinate 30617:<owner-hex-or-npub>:<repo>")
+    p.add_argument("--relay", action="append", help="relay URL(s) to query kind-30617/30618")
+    p.add_argument("--timeout", type=int, default=45)
+    p.add_argument("--json", action="store_true")
+    _add_debug_flag(p)
+    p.set_defaults(func=cmd_git_verify)
 
     args = ap.parse_args(argv)
     DEBUG = bool(getattr(args, "debug", False))

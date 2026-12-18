@@ -713,6 +713,85 @@ finally:
         os.environ.pop("ANTIGRAVITY_CSRF_TOKEN", None)
     else:
         os.environ["ANTIGRAVITY_CSRF_TOKEN"] = old_csrf
+
+# NIP-34 git helpers: parse_repo_atag, extract_repo_meta, reconcile, status --dry-run, verify
+owner_h, repo_n, atag = nostrctl.parse_repo_atag(f"30617:{fiatjaf_npub}:nostrlib")
+assert owner_h == fiatjaf_hex and repo_n == "nostrlib" and atag == f"30617:{fiatjaf_hex}:nostrlib"
+
+viewers = nostrctl.repo_viewer_urls(fiatjaf_hex, "nostrlib")
+assert viewers["gitano"].endswith(f"/{fiatjaf_npub}/nostrlib")
+assert viewers["gitworkshop"] == f"https://gitworkshop.dev/{fiatjaf_npub}/nostrlib"
+assert viewers["viewsource"] == f"https://viewsource.win/{fiatjaf_npub}/nostrlib"
+
+maint_hex = "a" * 64
+contrib_hex = "b" * 64
+rando_hex = "c" * 64
+repo_ev = {
+    "id": "9" * 64,
+    "kind": 30617,
+    "pubkey": fiatjaf_hex,
+    "created_at": 1700000000,
+    "tags": [
+        ["d", "nostrlib"],
+        ["name", "nostrlib"],
+        ["r", "32c21eb6523d5381e35bc69838baff8d98c4553c", "euc"],
+        ["relays", "wss://relay.ngit.dev", "wss://gitnostr.com"],
+        ["clone", f"https://relay.ngit.dev/{fiatjaf_npub}/nostrlib.git", f"https://gitnostr.com/{fiatjaf_npub}/nostrlib.git"],
+        ["maintainers", maint_hex],
+    ],
+    "content": "",
+}
+meta = nostrctl.extract_repo_meta(repo_ev)
+assert meta["euc"] == "32c21eb6523d5381e35bc69838baff8d98c4553c"
+assert meta["relays"] == ["wss://relay.ngit.dev", "wss://gitnostr.com"]
+assert set(meta["maintainers"]) == {fiatjaf_hex, maint_hex}
+
+pr_id = "1" * 64
+patch_id = "2" * 64
+patch_reply_id = "3" * 64
+issue_id = "4" * 64
+sample_nip34 = [
+    {"id": pr_id, "kind": 1618, "pubkey": contrib_hex, "created_at": 100, "tags": [["subject", "Add thing"], ["c", "aaa111"]], "content": ""},
+    {"id": "5" * 64, "kind": 1619, "pubkey": contrib_hex, "created_at": 110, "tags": [["E", pr_id], ["c", "bbb222"]], "content": ""},
+    {"id": "6" * 64, "kind": 1632, "pubkey": rando_hex, "created_at": 120, "tags": [["e", pr_id, "", "root"]], "content": "spam close"},
+    {"id": "7" * 64, "kind": 1631, "pubkey": maint_hex, "created_at": 130, "tags": [["e", pr_id, "", "root"]], "content": "merged"},
+    {"id": patch_id, "kind": 1617, "pubkey": contrib_hex, "created_at": 90, "tags": [], "content": "From abc Mon Sep 17 00:00:00 2001\\nSubject: [PATCH 1/2] Fix parser\\n"},
+    {"id": patch_reply_id, "kind": 1617, "pubkey": contrib_hex, "created_at": 91, "tags": [["e", patch_id]], "content": ""},
+    {"id": issue_id, "kind": 1621, "pubkey": contrib_hex, "created_at": 80, "tags": [["subject", "Bug"], ["t", "bug"]], "content": ""},
+    {"id": "8" * 64, "kind": 1632, "pubkey": fiatjaf_hex, "created_at": 85, "tags": [["e", issue_id, "", "root"]], "content": ""},
+    {"id": "9" * 64, "kind": 1630, "pubkey": contrib_hex, "created_at": 95, "tags": [["e", issue_id, "", "root"]], "content": "reopen"},
+]
+reconciled = {i["id"]: i for i in nostrctl.reconcile_nip34_items(sample_nip34, fiatjaf_hex, meta["maintainers"])}
+assert len(reconciled) == 3, f"reply patch should not double-count: {reconciled}"
+assert reconciled[pr_id]["status"] == "applied" and reconciled[pr_id]["latest_tip"] == "bbb222"
+assert reconciled[patch_id]["status"] == "open" and reconciled[patch_id]["subject"] == "[PATCH 1/2] Fix parser"
+assert reconciled[issue_id]["status"] == "open"
+
+out = io.StringIO()
+with contextlib.redirect_stdout(out):
+    nostrctl.main([
+        "git", "status", pr_id,
+        "--repo", f"30617:{fiatjaf_npub}:nostrlib",
+        "--status", "applied",
+        "--merge-commit", "deadbeef",
+        "--applied-commit", "cafebabe",
+        "-q", patch_id,
+        "-c", "Merged",
+        "--relay", "wss://relay.ngit.dev",
+        "--dry-run", "--json",
+    ])
+st_plan = json.loads(out.getvalue())
+assert st_plan["dry_run"] is True and st_plan["kind"] == 1631
+assert ["e", pr_id, "", "root"] in st_plan["tags"]
+assert ["merge-commit", "deadbeef"] in st_plan["tags"]
+assert ["applied-as-commits", "cafebabe"] in st_plan["tags"]
+assert ["q", patch_id] in st_plan["tags"]
+
+state_ev = {"kind": 30618, "tags": [["d", "nostrlib"], ["refs/heads/master", "111"], ["refs/tags/v1", "222"], ["refs/tags/v1^{}", "333"], ["HEAD", "ref: refs/heads/master"]]}
+parsed_refs = nostrctl.parse_git_ls_remote("111\\trefs/heads/master\\n222\\trefs/tags/v1\\n333\\trefs/tags/v1^{}\\n")
+assert nostrctl.compare_repo_state(state_ev, parsed_refs)["in_sync"] is True
+drift = nostrctl.compare_repo_state(state_ev, {"refs/heads/master": "999"})
+assert drift["in_sync"] is False and len(drift["mismatched"]) == 1 and len(drift["missing"]) == 1
 `;
 
   const pyUnit = spawnSync(
