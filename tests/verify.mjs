@@ -493,14 +493,226 @@ with tempfile.TemporaryDirectory() as tmpdir:
 
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
-            nostrctl.main(["identity", "init", "--generate", "--dry-run", "--json"])
+            nostrctl.main([
+                "identity", "init", "--generate",
+                "--operator", fiatjaf_npub,
+                "--allow", "0" * 64,
+                "--dry-run", "--json",
+            ])
         id_plan = json.loads(out.getvalue())
         assert id_plan["dry_run"] is True and id_plan["mode"] == "generated"
+        assert id_plan["operator"] == fiatjaf_hex
+        assert id_plan["allowlist"] == ["0" * 64]
+
+        # Seed a mock identity.json to test set-operator, allow add/remove/list, and cap
+        agent_hex = "a" * 64
+        peer_hex = "b" * 64
+        meta_path = nostrctl._identity_meta_path()
+        nostrctl._write_secret_file(meta_path, json.dumps({
+            "mode": "generated",
+            "npub": nostrctl.hex_to_npub(agent_hex),
+            "pubkey": agent_hex,
+            "secret_file": nostrctl._default_key_path(),
+        }))
+
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            nostrctl.main(["identity", "set-operator", fiatjaf_npub, "--json"])
+        assert json.loads(out.getvalue())["operator"] == fiatjaf_hex
+
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            nostrctl.main(["identity", "allow", "add", peer_hex, "--json"])
+        assert json.loads(out.getvalue())["count"] == 1
+
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            nostrctl.main(["identity", "allow", "list", "--json"])
+        assert len(json.loads(out.getvalue())["allowlist"]) == 1
+
+        # watch --dry-run defaults to mentions_only=True and stream mode
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            nostrctl.main(["watch", "--dry-run"])
+        w_plan = json.loads(out.getvalue())
+        assert w_plan["dry_run"] is True
+        assert w_plan["mode"] == "stream"
+        assert w_plan["mentions_only"] is True
+        assert w_plan["operator"] == fiatjaf_hex
+        assert w_plan["allowlist"] == [peer_hex]
+
+        # watch --once --all-notes dry-run
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            nostrctl.main(["watch", "--once", "--all-notes", "--dry-run"])
+        w_once = json.loads(out.getvalue())
+        assert w_once["mode"] == "once" and w_once["mentions_only"] is False
+
+        # allow remove
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            nostrctl.main(["identity", "allow", "remove", peer_hex, "--json"])
+        assert json.loads(out.getvalue())["count"] == 0
+
+        # allowlist cap enforcement (> MAX_ALLOWLIST)
+        too_many = [f"{i:064x}" for i in range(1, nostrctl.MAX_ALLOWLIST + 2)]
+        err = io.StringIO()
+        try:
+            with contextlib.redirect_stderr(err):
+                nostrctl._normalize_allowlist(too_many)
+            raise AssertionError("expected SystemExit when allowlist exceeds MAX_ALLOWLIST")
+        except SystemExit as exc:
+            assert exc.code == 2 and "maximum" in err.getvalue()
     finally:
         if old_xdg is None:
             os.environ.pop("XDG_CONFIG_HOME", None)
         else:
             os.environ["XDG_CONFIG_HOME"] = old_xdg
+
+# watch helpers: classify_sender, normalize_watch_event, seen pruning
+assert nostrctl.classify_sender(fiatjaf_hex, fiatjaf_hex, ["b" * 64], agent_hex="a" * 64) == "operator"
+assert nostrctl.classify_sender("b" * 64, fiatjaf_hex, ["b" * 64], agent_hex="a" * 64) == "allowlist"
+assert nostrctl.classify_sender("a" * 64, fiatjaf_hex, ["a" * 64], agent_hex="a" * 64) is None
+assert nostrctl.classify_sender("c" * 64, fiatjaf_hex, ["b" * 64], agent_hex="a" * 64) is None
+
+norm_dm = nostrctl.normalize_watch_event(
+    {"id": "1" * 64, "pubkey": fiatjaf_hex, "created_at": 1700000000, "kind": 14, "content": "hi", "tags": []},
+    "dm",
+    "operator",
+    outer_id="2" * 64,
+    reply_relays=["wss://relay.primal.net"],
+)
+assert norm_dm["id"] == "2" * 64 and norm_dm["rumor_id"] == "1" * 64
+assert norm_dm["reply_hint"]["mode"] == "nip17" and norm_dm["trust"] == "operator"
+
+with tempfile.TemporaryDirectory() as sdir:
+    spath = os.path.join(sdir, "watch-seen.json")
+    seen_map = {"old": 1000, "fresh": 2000000}
+    nostrctl.save_seen_ids(spath, seen_map, now=2000100)
+    assert "fresh" in seen_map and "old" not in seen_map
+    loaded = nostrctl.load_seen_ids(spath, now=2000100)
+    assert "fresh" in loaded and "old" not in loaded
+
+    # hard cap evicts oldest entries first
+    cap_map = {"a": 2000001, "b": 2000002, "c": 2000003, "d": 2000004}
+    nostrctl.save_seen_ids(spath, cap_map, now=2000100, max_entries=2)
+    assert set(cap_map.keys()) == {"c", "d"}
+
+# per-sender sliding-window rate limit
+rl_buckets = {}
+assert nostrctl._check_rate_limit(rl_buckets, fiatjaf_hex, 2, 1000) is True
+assert nostrctl._check_rate_limit(rl_buckets, fiatjaf_hex, 2, 1010) is True
+assert nostrctl._check_rate_limit(rl_buckets, fiatjaf_hex, 2, 1020) is False
+assert nostrctl._check_rate_limit(rl_buckets, fiatjaf_hex, 2, 1065) is True
+assert nostrctl._check_rate_limit(rl_buckets, fiatjaf_hex, 0, 1066) is True
+
+# reply --dry-run (nip17 and note)
+out = io.StringIO()
+with contextlib.redirect_stdout(out):
+    nostrctl.main([
+        "reply", "--mode", "nip17", "--to", fiatjaf_npub,
+        "--relay", "wss://relay.primal.net", "--message", "hi", "--dry-run", "--json",
+    ])
+rep_plan = json.loads(out.getvalue())
+assert rep_plan["dry_run"] is True and rep_plan["mode"] == "nip17" and rep_plan["to"] == fiatjaf_hex
+
+out = io.StringIO()
+with contextlib.redirect_stdout(out):
+    nostrctl.main([
+        "reply", "--mode", "note", "--to", fiatjaf_npub, "--reply-to", "1" * 64,
+        "--root", "2" * 64, "--relay", "wss://relay.primal.net", "--message", "hi", "--dry-run", "--json",
+    ])
+rep_note = json.loads(out.getvalue())
+assert rep_note["mode"] == "note" and rep_note["reply_to"] == "1" * 64 and rep_note["root"] == "2" * 64
+
+# NIP-10 e-tag thread extraction (marked root + positional fallback)
+r_marked, anc_marked = nostrctl.extract_thread_e_tags([
+    ["e", "1" * 64, "", "reply"],
+    ["e", "2" * 64, "", "root"],
+    ["p", fiatjaf_hex],
+])
+assert r_marked == "2" * 64 and anc_marked == ["1" * 64, "2" * 64]
+
+r_pos, anc_pos = nostrctl.extract_thread_e_tags([["e", "3" * 64], ["e", "4" * 64]])
+assert r_pos == "3" * 64 and anc_pos == ["3" * 64, "4" * 64]
+
+norm_threaded = nostrctl.normalize_watch_event(
+    {"id": "5" * 64, "pubkey": fiatjaf_hex, "created_at": 1700000010, "kind": 1, "content": "follow-up", "tags": []},
+    "note",
+    "operator",
+    reply_relays=["wss://relay.primal.net"],
+    thread_context=[{"id": "3" * 64, "pubkey": fiatjaf_hex, "npub": fiatjaf_npub, "created_at": 1700000000, "content": "earlier"}],
+    root_id="3" * 64,
+)
+assert norm_threaded["reply_hint"]["root_id"] == "3" * 64
+assert len(norm_threaded["thread_context"]) == 1
+import on_event_conversation as oec
+prompt_with_ctx = oec.build_prompt(norm_threaded)
+assert "Thread context (oldest -> newest):" in prompt_with_ctx
+assert "earlier" in prompt_with_ctx
+assert f"--root {'3' * 64}" in prompt_with_ctx
+
+# on_event_conversation adapter dry-run (antigravity, webhook, cmd, --operator-only)
+import on_event_conversation as oec
+sample_payload = json.dumps(norm_dm)
+old_ls = os.environ.get("ANTIGRAVITY_LS_ADDRESS")
+old_csrf = os.environ.get("ANTIGRAVITY_CSRF_TOKEN")
+os.environ["ANTIGRAVITY_LS_ADDRESS"] = "127.0.0.1:4242"
+os.environ["ANTIGRAVITY_CSRF_TOKEN"] = "secret-csrf"
+try:
+    out = io.StringIO()
+    old_stdin = sys.stdin
+    sys.stdin = io.StringIO(sample_payload)
+    try:
+        with contextlib.redirect_stdout(out):
+            oec.main(["--dry-run"])
+    finally:
+        sys.stdin = old_stdin
+    ag_req = json.loads(out.getvalue())
+    assert ag_req["mode"] == "antigravity"
+    assert ag_req["url"] == "http://127.0.0.1:4242/product.v1.ConversationService/CreateConversation"
+    assert ag_req["headers"]["x-antigravity-csrf-token"] == "<redacted>"
+    assert "nostr-inbox" in ag_req["body"]["tags"]
+
+    out = io.StringIO()
+    sys.stdin = io.StringIO(sample_payload)
+    try:
+        with contextlib.redirect_stdout(out):
+            oec.main(["--webhook", "http://127.0.0.1:9999/hook", "--dry-run"])
+    finally:
+        sys.stdin = old_stdin
+    assert json.loads(out.getvalue())["mode"] == "webhook"
+
+    out = io.StringIO()
+    sys.stdin = io.StringIO(sample_payload)
+    try:
+        with contextlib.redirect_stdout(out):
+            oec.main(["--harness", "cmd", "--dry-run", "--", "echo", "ok"])
+    finally:
+        sys.stdin = old_stdin
+    cmd_plan = json.loads(out.getvalue())
+    assert cmd_plan["mode"] == "cmd" and cmd_plan["argv"] == ["echo", "ok"]
+
+    # --operator-only skips allowlist events cleanly
+    allow_dm = dict(norm_dm, trust="allowlist")
+    out = io.StringIO()
+    err = io.StringIO()
+    sys.stdin = io.StringIO(json.dumps(allow_dm))
+    try:
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            oec.main(["--operator-only", "--dry-run"])
+    finally:
+        sys.stdin = old_stdin
+    assert out.getvalue() == "" and "skipped allowlist" in err.getvalue()
+finally:
+    if old_ls is None:
+        os.environ.pop("ANTIGRAVITY_LS_ADDRESS", None)
+    else:
+        os.environ["ANTIGRAVITY_LS_ADDRESS"] = old_ls
+    if old_csrf is None:
+        os.environ.pop("ANTIGRAVITY_CSRF_TOKEN", None)
+    else:
+        os.environ["ANTIGRAVITY_CSRF_TOKEN"] = old_csrf
 `;
 
   const pyUnit = spawnSync(

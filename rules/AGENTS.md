@@ -15,7 +15,7 @@ Core rules for agents developing for and using Nostr.
   1. Generate and save a new static agent keypair (`0600` `$XDG_CONFIG_HOME/nostr-agent/agent.nsec` + `identity.json` with the public `npub`) — default.
   2. Use an operator-provided key (`NOSTR_SECRET_KEY` or `--nsec-file <0600-path>`).
   3. Use NIP-46 remote bunker signing (`bunker://...` stored in `0600` config).
-  Retrieve and reuse the saved identity automatically in future sessions — never silently rotate keys or store key files inside a git repo.
+  Retrieve and reuse the saved identity automatically in future sessions — never silently rotate keys or store key files inside a git repo. When setting up inbound event watching (`nostrctl.py watch`), also ask the operator for their `npub` (`identity init --operator <npub>` or `identity set-operator <npub>`), plus any optional allowlisted pubkeys (`identity allow add <npub>`).
 - **Never expose private keys:** supply signing keys only via `NOSTR_SECRET_KEY` or a `0600` `--nsec-file`. Never pass `nsec` or `nostr+walletconnect://` strings in command arguments, stdout, logs, or shared workspace files.
 - **Never hold wallet keys or pay autonomously:** for NIP-57 zaps or NIP-47 NWC, decode and verify BOLT11 invoice amounts programmatically (reject amountless or mismatched invoices) and hand vetted invoices to the operator.
 

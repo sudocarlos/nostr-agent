@@ -29,8 +29,9 @@ Load for any protocol-level Nostr task: events, event kinds, NIP compliance, rel
 ## Core CLI tooling (`nak` + `nostrctl.py`)
 
 Prefer `nak` one-liners and `scripts/nostrctl.py` over ad-hoc inline scripts (requires `nak` on `PATH`; check with `nak --version`).
-- **First-use identity:** Check `python3 scripts/nostrctl.py identity show`. If unconfigured, follow the operator first-use custody flow in `rules/AGENTS.md` (`identity init --generate|--nsec-file|--bunker-file`).
-- **Consolidated CLI:** Run `python3 scripts/nostrctl.py --help` (and `<subcmd> --help`) for all 12 subcommands (`identity`, `hex`, `fetch`, `republish`, `patch`, `readback`, `relay-list`, `probe nip11|health`, `crawl`, `verify-ids`, `blossom-upload`), flags (`--dry-run`, `--json`, `--nsec-file`, `--debug`), and examples.
+- **First-use identity:** Check `python3 scripts/nostrctl.py identity show`. If unconfigured, follow the operator first-use custody flow in `rules/AGENTS.md` (`identity init --generate|--nsec-file|--bunker-file --operator <npub>`). Manage post-setup trust with `identity set-operator <npub>` and `identity allow add|remove|list`.
+- **Consolidated CLI:** Run `python3 scripts/nostrctl.py --help` (and `<subcmd> --help`) for all 14 subcommands (`identity`, `hex`, `fetch`, `watch`, `reply`, `republish`, `patch`, `readback`, `relay-list`, `probe nip11|health`, `crawl`, `verify-ids`, `blossom-upload`), flags (`--dry-run`, `--json`, `--nsec-file`, `--debug`), and examples.
+- **Event watching & callbacks:** Use `python3 scripts/nostrctl.py watch` to stream (`nak req --stream`) or `--once` poll operator/allowlist kind-1 mentions (default mentions-only; `--all-notes` for all kind-1 notes) and NIP-17 DMs. Pass `--on-event 'python3 scripts/on_event_conversation.py'` to start a conversation in the operator's harness (Antigravity `ConversationService`, generic CLI `--harness cmd -- <cli>`, or `--webhook <url>`).
 - **Blossom BUD-11 auth:** `Authorization: Nostr <token>` must use **standard base64 with `=` padding** (many servers reject base64url or unpadded tokens). Verify every upload with a `GET /<sha256>` hash round-trip.
 
 See `references/nak.md` for `nak` gotchas (`stdin=DEVNULL`, repeated `-k`, `-t k=<kind>` on NIP-09 deletions) and full CLI recipes.

@@ -2,9 +2,10 @@
 """nostrctl — consolidated stdlib + nak CLI for Nostr user and developer chores.
 
 Subcommands:
-  nostrctl identity show|init             inspect or initialize persistent agent identity
+  nostrctl identity show|init|set-operator|allow  inspect or configure persistent agent identity & allowlist
   nostrctl hex <npub|hex>                 convert npub <-> hex (BIP-173 bech32, offline)
   nostrctl fetch <npub|hex>               resilient nak req wrapper (stdin=DEVNULL, no --uniq)
+  nostrctl watch ...                      stream or poll (--once) operator/allowlist notes & NIP-17 DMs
   nostrctl republish <file> --to R[,R]    verbatim signed-event rebroadcast via nak event
   nostrctl patch <file> ...               update tags on replaceable/addressable event + publish
   nostrctl readback <id...> --relays R    verify event IDs exist on target relays
@@ -27,21 +28,31 @@ import concurrent.futures
 import hashlib
 import json
 import os
+import queue
+import shlex
 import shutil
+import signal
 import socket
 import ssl
 import stat
 import subprocess
 import sys
+import tempfile
+import threading
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
 
-VERSION = "0.1.0"
+VERSION = "0.2.0"
 UA = f"nostrctl/{VERSION} (stdlib; nak-first)"
 CHARSET = "qpzry9x8gf2tvdw0s3jn54khce6mua7l"
 DEFAULT_RELAYS = ["wss://relay.primal.net", "wss://relay.snort.social"]
+MAX_ALLOWLIST = 20
+MAX_SEEN_IDS = 10000
+MAX_THREAD_CONTEXT = 10
+DM_LOOKBACK_SECONDS = 3 * 24 * 3600
+SEEN_TTL_SECONDS = 7 * 24 * 3600
 SSL_CONTEXT = ssl.create_default_context()
 DEBUG = False
 
@@ -168,6 +179,17 @@ def _identity_dir():
     return os.path.join(root, "nostr-agent")
 
 
+def _state_dir():
+    root = os.environ.get("XDG_STATE_HOME") or os.path.join(
+        os.path.expanduser("~"), ".local", "state"
+    )
+    return os.path.join(root, "nostr-agent")
+
+
+def _watch_seen_path():
+    return os.path.join(_state_dir(), "watch-seen.json")
+
+
 def _identity_meta_path():
     return os.path.join(_identity_dir(), "identity.json")
 
@@ -216,11 +238,17 @@ def _read_first_line(path, label, require_0600=False):
 
 def load_saved_identity():
     meta_path = _identity_meta_path()
-    if not os.path.isfile(meta_path):
-        return None
     try:
         with open(meta_path, encoding="utf-8") as fh:
             return json.load(fh)
+    except FileNotFoundError:
+        return None
+    except PermissionError as e:
+        _err(
+            f"permission denied reading {meta_path} ({e.strerror or e}) — "
+            "retry with home-config access outside sandbox",
+            code=2,
+        )
     except (OSError, json.JSONDecodeError):
         return None
 
@@ -234,7 +262,7 @@ def load_signing_env(nsec_file=None):
         return env
     saved = load_saved_identity()
     if saved:
-        key_path = saved.get("secret_file")
+        key_path = saved.get("secret_file") or saved.get("nsec_file")
         if key_path and os.path.isfile(key_path):
             env["NOSTR_SECRET_KEY"] = _read_first_line(
                 key_path, "saved identity secret", require_0600=True
@@ -319,6 +347,31 @@ def read_events_file(path):
 # ---------- subcommands ----------
 
 
+def _parse_pubkey_arg(val, label):
+    try:
+        return npub_to_hex(val)
+    except ValueError as e:
+        _err(f"invalid {label} {val!r}: {e}", code=2)
+
+
+def _normalize_allowlist(values, exclude_hex=None):
+    out = []
+    seen = set()
+    for raw in values or []:
+        for part in str(raw).split(","):
+            part = part.strip()
+            if not part:
+                continue
+            pk = _parse_pubkey_arg(part, "allowlist pubkey")
+            if pk == exclude_hex or pk in seen:
+                continue
+            seen.add(pk)
+            out.append(pk)
+    if len(out) > MAX_ALLOWLIST:
+        _err(f"allowlist exceeds maximum of {MAX_ALLOWLIST} pubkeys (got {len(out)})", code=2)
+    return out
+
+
 def cmd_identity_show(args):
     saved = load_saved_identity()
     if not saved:
@@ -332,7 +385,16 @@ def cmd_identity_show(args):
     if args.json:
         print(json.dumps(safe, indent=1))
     else:
-        print(f"mode={safe.get('mode')} npub={safe.get('npub') or '(bunker)'} secret_file={safe.get('secret_file')}")
+        parts = [
+            f"mode={safe.get('mode')}",
+            f"npub={safe.get('npub') or '(bunker)'}",
+            f"secret_file={safe.get('secret_file')}",
+        ]
+        if safe.get("operator_npub"):
+            parts.append(f"operator={safe['operator_npub']}")
+        if safe.get("allowlist"):
+            parts.append(f"allowlist={len(safe['allowlist'])}")
+        print(" ".join(parts))
 
 
 def cmd_identity_init(args):
@@ -343,6 +405,8 @@ def cmd_identity_init(args):
             "pass --force only if the operator explicitly asked to replace it",
             code=2,
         )
+    op_hex = _parse_pubkey_arg(args.operator, "--operator") if getattr(args, "operator", None) else None
+    allow_hex = _normalize_allowlist(getattr(args, "allow", None), exclude_hex=op_hex)
     meta_path = _identity_meta_path()
     if args.dry_run:
         mode = (
@@ -368,6 +432,11 @@ def cmd_identity_init(args):
                 else _default_bunker_path()
             ),
         }
+        if op_hex:
+            plan["operator"] = op_hex
+            plan["operator_npub"] = hex_to_npub(op_hex)
+        if allow_hex:
+            plan["allowlist"] = allow_hex
         if args.json:
             print(json.dumps(plan, indent=1))
         else:
@@ -412,11 +481,83 @@ def cmd_identity_init(args):
     else:
         _err("choose one of --generate, --nsec-file <path>, or --bunker-file <path>", code=2)
 
+    if op_hex:
+        meta["operator"] = op_hex
+        meta["operator_npub"] = hex_to_npub(op_hex)
+    if allow_hex:
+        meta["allowlist"] = allow_hex
+
     _write_secret_file(meta_path, json.dumps(meta, indent=2))
     if args.json:
         print(json.dumps(meta, indent=1))
     else:
         print(f"saved {meta['mode']} identity: {meta.get('npub') or '(bunker)'}")
+
+
+def _require_saved_identity():
+    saved = load_saved_identity()
+    if not saved:
+        _err("no saved identity — run `nostrctl identity init ...` first", code=2)
+    return saved
+
+
+def cmd_identity_set_operator(args):
+    saved = _require_saved_identity()
+    op_hex = _parse_pubkey_arg(args.pubkey, "operator pubkey")
+    op_npub = hex_to_npub(op_hex)
+    allow = [pk for pk in saved.get("allowlist", []) if pk != op_hex]
+    updated = dict(saved)
+    updated["operator"] = op_hex
+    updated["operator_npub"] = op_npub
+    if allow:
+        updated["allowlist"] = allow
+    elif "allowlist" in updated:
+        updated["allowlist"] = []
+    if args.dry_run:
+        plan = {"dry_run": True, "operator": op_hex, "operator_npub": op_npub, "meta_path": _identity_meta_path()}
+        print(json.dumps(plan, indent=1) if args.json else f"[dry-run] would set operator={op_npub}")
+        return
+    _write_secret_file(_identity_meta_path(), json.dumps(updated, indent=2))
+    if args.json:
+        print(json.dumps({"operator": op_hex, "operator_npub": op_npub}, indent=1))
+    else:
+        print(f"saved operator: {op_npub}")
+
+
+def cmd_identity_allow(args):
+    saved = _require_saved_identity()
+    op_hex = saved.get("operator")
+    allow = list(saved.get("allowlist", []))
+    action = args.allow_cmd
+    if action == "list":
+        entries = [{"pubkey": pk, "npub": hex_to_npub(pk)} for pk in allow]
+        if args.json:
+            print(json.dumps({"operator": op_hex, "allowlist": entries, "max": MAX_ALLOWLIST}, indent=1))
+        else:
+            if not entries:
+                print("(allowlist empty)")
+            for e in entries:
+                print(f"{e['npub']} ({e['pubkey']})")
+        return
+    pk = _parse_pubkey_arg(args.pubkey, "allowlist pubkey")
+    if action == "add":
+        if pk == op_hex:
+            _err("pubkey is already the primary operator", code=2)
+        if pk not in allow:
+            if len(allow) >= MAX_ALLOWLIST:
+                _err(f"allowlist already at maximum of {MAX_ALLOWLIST} pubkeys", code=2)
+            allow.append(pk)
+    elif action == "remove":
+        if pk not in allow:
+            _err(f"pubkey not in allowlist: {hex_to_npub(pk)}", code=2)
+        allow = [x for x in allow if x != pk]
+    updated = dict(saved)
+    updated["allowlist"] = allow
+    _write_secret_file(_identity_meta_path(), json.dumps(updated, indent=2))
+    if args.json:
+        print(json.dumps({"action": action, "pubkey": pk, "npub": hex_to_npub(pk), "count": len(allow)}, indent=1))
+    else:
+        print(f"{action}: {hex_to_npub(pk)} ({len(allow)}/{MAX_ALLOWLIST})")
 
 
 def cmd_hex(args):
@@ -1051,6 +1192,652 @@ def cmd_blossom_upload(args):
         print(verify_url)
 
 
+# ---------- watch (hybrid stream / --once poller) ----------
+
+
+def load_seen_ids(path, now=None):
+    now = int(time.time()) if now is None else int(now)
+    if not os.path.isfile(path):
+        return {}
+    try:
+        with open(path, encoding="utf-8") as fh:
+            raw = json.load(fh)
+    except (OSError, json.JSONDecodeError):
+        return {}
+    if not isinstance(raw, dict):
+        return {}
+    cutoff = now - SEEN_TTL_SECONDS
+    return {
+        str(k): int(v)
+        for k, v in raw.items()
+        if isinstance(v, (int, float)) and int(v) >= cutoff
+    }
+
+
+def save_seen_ids(path, seen, now=None, max_entries=MAX_SEEN_IDS):
+    now = int(time.time()) if now is None else int(now)
+    cutoff = now - SEEN_TTL_SECONDS
+    for k in [k for k, v in seen.items() if int(v) < cutoff]:
+        del seen[k]
+    if max_entries and len(seen) > max_entries:
+        excess = len(seen) - max_entries
+        for k, _ in sorted(seen.items(), key=lambda kv: int(kv[1]))[:excess]:
+            del seen[k]
+    parent = os.path.dirname(os.path.abspath(path))
+    os.makedirs(parent, mode=0o700, exist_ok=True)
+    fd, tmp_path = tempfile.mkstemp(prefix=".watch-seen-", dir=parent)
+    try:
+        os.chmod(tmp_path, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            json.dump(seen, fh, separators=(",", ":"))
+        os.replace(tmp_path, path)
+    except Exception:
+        try:
+            os.unlink(tmp_path)
+        except OSError:
+            pass
+        raise
+
+
+def _check_rate_limit(buckets, sender_hex, limit, now, window=60):
+    if limit <= 0:
+        return True
+    cutoff = now - window
+    recent = [ts for ts in buckets.get(sender_hex, []) if ts >= cutoff]
+    if len(recent) >= limit:
+        buckets[sender_hex] = recent
+        return False
+    recent.append(now)
+    buckets[sender_hex] = recent
+    return True
+
+
+def classify_sender(pubkey_hex, operator_hex, allowlist_hex, agent_hex=None):
+    if not pubkey_hex:
+        return None
+    pk = pubkey_hex.lower()
+    if agent_hex and pk == agent_hex.lower():
+        return None
+    if operator_hex and pk == operator_hex.lower():
+        return "operator"
+    if pk in {a.lower() for a in (allowlist_hex or [])}:
+        return "allowlist"
+    return None
+
+
+def extract_thread_e_tags(tags):
+    root_id = None
+    ancestor_ids = []
+    seen = set()
+    for tag in tags or []:
+        if not isinstance(tag, list) or len(tag) < 2 or tag[0] != "e":
+            continue
+        ev_id = str(tag[1]).strip().lower()
+        if len(ev_id) != 64:
+            continue
+        try:
+            bytes.fromhex(ev_id)
+        except ValueError:
+            continue
+        marker = str(tag[3]).strip().lower() if len(tag) >= 4 else ""
+        if marker == "root" and not root_id:
+            root_id = ev_id
+        if ev_id not in seen and len(ancestor_ids) < MAX_THREAD_CONTEXT:
+            seen.add(ev_id)
+            ancestor_ids.append(ev_id)
+    if not root_id and ancestor_ids:
+        root_id = ancestor_ids[0]
+    return root_id, ancestor_ids
+
+
+def fetch_note_thread(ancestor_ids, relays, timeout=15):
+    if not ancestor_ids:
+        return []
+    cmd = ["req"]
+    for ev_id in ancestor_ids[:MAX_THREAD_CONTEXT]:
+        cmd += ["-i", ev_id]
+    cmd += list(relays)
+    res = run_nak(cmd, timeout=timeout, exit_on_timeout=False)
+    if res.returncode != 0 or not res.stdout.strip():
+        return []
+    by_id = {}
+    for ev in parse_jsonl_events(res.stdout):
+        by_id[ev["id"]] = ev
+    ordered = sorted(by_id.values(), key=lambda e: int(e.get("created_at", 0)))[-MAX_THREAD_CONTEXT:]
+    out = []
+    for ev in ordered:
+        pk = ev.get("pubkey", "").lower()
+        try:
+            npub = hex_to_npub(pk) if len(pk) == 64 else pk
+        except ValueError:
+            npub = pk
+        out.append({
+            "id": ev["id"],
+            "pubkey": pk,
+            "npub": npub,
+            "created_at": int(ev.get("created_at", 0)),
+            "content": ev.get("content", ""),
+        })
+    return out
+
+
+def normalize_watch_event(
+    ev, event_type, trust, outer_id=None, reply_relays=None, thread_context=None, root_id=None
+):
+    pubkey = ev["pubkey"].lower()
+    hint = {
+        "mode": "nip17" if event_type == "dm" else "note",
+        "to": pubkey,
+        "reply_to": None if event_type == "dm" else ev["id"],
+        "relays": list(reply_relays or []),
+    }
+    if event_type == "note" and root_id:
+        hint["root_id"] = root_id
+    return {
+        "type": event_type,
+        "id": outer_id or ev["id"],
+        "rumor_id": ev["id"] if event_type == "dm" else None,
+        "pubkey": pubkey,
+        "npub": hex_to_npub(pubkey),
+        "trust": trust,
+        "created_at": int(ev.get("created_at", 0)),
+        "kind": ev.get("kind"),
+        "content": ev.get("content", ""),
+        "tags": ev.get("tags", []),
+        "thread_context": list(thread_context or []),
+        "reply_hint": hint,
+    }
+
+
+def unwrap_gift_wrap(wrap_ev, env, timeout=20):
+    res = run_nak(
+        ["gift", "unwrap"],
+        stdin_text=json.dumps(wrap_ev, separators=(",", ":")) + "\n",
+        timeout=timeout,
+        env=env,
+        exit_on_timeout=False,
+    )
+    if res.returncode != 0 or not res.stdout.strip():
+        _debug(f"gift unwrap failed for {wrap_ev.get('id', '?')}: {res.stderr.strip()}")
+        return None
+    events = parse_jsonl_events(res.stdout)
+    return events[0] if events else None
+
+
+def resolve_dm_relays(pubkey_hex, fallback_relays, timeout=20):
+    res = run_nak(
+        ["req", "-k", "10050", "-a", pubkey_hex, "-l", "1"] + list(fallback_relays),
+        timeout=timeout,
+        exit_on_timeout=False,
+    )
+    relays = []
+    if res.returncode == 0:
+        events = parse_jsonl_events(res.stdout)
+        if events:
+            latest = max(events, key=lambda e: e.get("created_at", 0))
+            for tag in latest.get("tags", []):
+                if isinstance(tag, list) and len(tag) >= 2 and tag[0] == "relay":
+                    url = _normalize_relay_url(tag[1])
+                    if url.startswith(("ws://", "wss://")) and url not in relays:
+                        relays.append(url)
+    return relays or list(fallback_relays)
+
+
+def dispatch_event(payload, on_event_cmd, timeout=120):
+    encoded = json.dumps(payload, ensure_ascii=False) + "\n"
+    if not on_event_cmd:
+        sys.stdout.write(encoded)
+        sys.stdout.flush()
+        return True
+    argv = shlex.split(on_event_cmd)
+    if not argv:
+        _err("--on-event command cannot be empty", code=2)
+    child_env = os.environ.copy()
+    child_env["NOSTR_EVENT_TYPE"] = str(payload["type"])
+    child_env["NOSTR_EVENT_ID"] = str(payload["id"])
+    child_env["NOSTR_EVENT_PUBKEY"] = str(payload["pubkey"])
+    child_env["NOSTR_EVENT_TRUST"] = str(payload["trust"])
+    child_env["NOSTR_EVENT_KIND"] = str(payload["kind"])
+    try:
+        proc = subprocess.run(
+            argv,
+            input=encoded,
+            text=True,
+            env=child_env,
+            timeout=timeout,
+        )
+        if proc.returncode != 0:
+            print(
+                f"[nostrctl: --on-event exited {proc.returncode} for {payload['id']}]",
+                file=sys.stderr,
+            )
+            return False
+        return True
+    except subprocess.TimeoutExpired:
+        print(
+            f"[nostrctl: --on-event timed out after {timeout}s for {payload['id']}]",
+            file=sys.stderr,
+        )
+        return False
+    except OSError as e:
+        print(f"[nostrctl: --on-event failed to start: {e}]", file=sys.stderr)
+        return False
+
+
+def _resolve_agent_pubkey(saved, env):
+    if saved and saved.get("pubkey"):
+        return saved["pubkey"].lower()
+    if saved and saved.get("npub"):
+        try:
+            return npub_to_hex(saved["npub"])
+        except ValueError:
+            pass
+    if env and env.get("NOSTR_SECRET_KEY"):
+        pub = run_nak(["key", "public"], stdin_text=env["NOSTR_SECRET_KEY"] + "\n", timeout=15)
+        if pub.returncode == 0 and pub.stdout.strip():
+            return pub.stdout.strip().splitlines()[0].strip().lower()
+    return None
+
+
+def _build_notes_nak_args(senders, agent_hex, all_notes, since_ts, relays, stream):
+    cmd = ["req"]
+    if stream:
+        cmd.append("--stream")
+    cmd += ["-k", "1"]
+    for pk in senders:
+        cmd += ["-a", pk]
+    if not all_notes and agent_hex:
+        cmd += ["-p", agent_hex]
+    if since_ts is not None:
+        cmd += ["-s", str(int(since_ts))]
+    cmd += list(relays)
+    return cmd
+
+
+def _build_dms_nak_args(agent_hex, since_ts, relays, stream):
+    cmd = ["req"]
+    if stream:
+        cmd.append("--stream")
+    cmd += ["-k", "1059", "-p", agent_hex, "-s", str(int(since_ts))]
+    cmd += list(relays)
+    return cmd
+
+
+def cmd_watch(args):
+    saved = load_saved_identity()
+    op_hex = (
+        _parse_pubkey_arg(args.operator, "--operator")
+        if args.operator
+        else (saved.get("operator") if saved else None)
+    )
+    saved_allow = list(saved.get("allowlist", [])) if saved else []
+    cli_allow = _normalize_allowlist(args.allow, exclude_hex=op_hex) if args.allow else []
+    allow_hex = _normalize_allowlist(saved_allow + cli_allow, exclude_hex=op_hex)
+    senders = ([op_hex] if op_hex else []) + allow_hex
+    if not senders:
+        _err(
+            "no operator or allowlist configured — pass --operator <npub> or run "
+            "`nostrctl identity set-operator <npub>`",
+            code=2,
+        )
+
+    kinds = {k.strip().lower() for k in (args.kinds or "notes,dms").split(",") if k.strip()}
+    if not kinds or not kinds.issubset({"notes", "dms"}):
+        _err("--kinds must be a comma-separated subset of: notes,dms", code=2)
+
+    sign_env = None
+    if not args.dry_run:
+        if "dms" in kinds:
+            sign_env = load_signing_env(args.nsec_file)
+        elif args.nsec_file or os.environ.get("NOSTR_SECRET_KEY"):
+            sign_env = load_signing_env(args.nsec_file)
+
+    agent_hex = _resolve_agent_pubkey(saved, sign_env)
+    if "dms" in kinds and not agent_hex:
+        _err("cannot determine agent pubkey for DM watching; run `nostrctl identity init`", code=2)
+    if "notes" in kinds and not args.all_notes and not agent_hex:
+        _err(
+            "cannot determine agent pubkey for mentions-only note watching; "
+            "run `nostrctl identity init` or pass --all-notes",
+            code=2,
+        )
+
+    notes_relays = parse_relays(args.relay) or list(DEFAULT_RELAYS)
+    dm_relays = (
+        parse_relays(args.dm_relay)
+        if args.dm_relay
+        else (resolve_dm_relays(agent_hex, notes_relays) if ("dms" in kinds and not args.dry_run) else list(notes_relays))
+    )
+    seen_path = args.state_file or _watch_seen_path()
+    now_ts = int(time.time())
+    stream = not args.once
+
+    if args.dry_run:
+        plan = {
+            "dry_run": True,
+            "mode": "stream" if stream else "once",
+            "kinds": sorted(kinds),
+            "mentions_only": not args.all_notes,
+            "agent_pubkey": agent_hex,
+            "operator": op_hex,
+            "allowlist": allow_hex,
+            "notes_relays": notes_relays if "notes" in kinds else [],
+            "dm_relays": dm_relays if "dms" in kinds else [],
+            "state_file": seen_path,
+            "on_event": args.on_event,
+            "ack_on_success": bool(args.ack_on_success),
+            "backfill": bool(args.backfill),
+            "rate_limit": args.rate_limit,
+        }
+        print(json.dumps(plan, indent=1))
+        return
+
+    first_run = not os.path.isfile(seen_path)
+    seen = load_seen_ids(seen_path, now=now_ts)
+    nak_bin = find_nak()
+
+    # Cold-start: seed existing 3-day DM wraps without triggering callbacks unless --backfill
+    if first_run and not args.backfill and "dms" in kinds:
+        seed_args = _build_dms_nak_args(agent_hex, now_ts - DM_LOOKBACK_SECONDS, dm_relays, stream=False)
+        res = run_nak(seed_args, timeout=30, exit_on_timeout=False)
+        for ev in parse_jsonl_events(res.stdout):
+            seen[ev["id"]] = now_ts
+        save_seen_ids(seen_path, seen)
+
+    ev_queue = queue.Queue()
+    stop_event = threading.Event()
+    procs_lock = threading.Lock()
+    active_procs = []
+
+    def _terminate_procs():
+        with procs_lock:
+            for p in list(active_procs):
+                try:
+                    p.terminate()
+                except OSError:
+                    pass
+
+    def _on_signal(_signum, _frame):
+        stop_event.set()
+        _terminate_procs()
+
+    prev_int = signal.signal(signal.SIGINT, _on_signal)
+    prev_term = signal.signal(signal.SIGTERM, _on_signal)
+
+    def _reader(source_type, build_args_fn):
+        backoff = 2
+        while not stop_event.is_set():
+            cmd = [nak_bin] + build_args_fn()
+            _debug("WATCH " + " ".join(cmd))
+            try:
+                proc = subprocess.Popen(
+                    cmd,
+                    stdin=subprocess.DEVNULL,
+                    stdout=subprocess.PIPE,
+                    stderr=None if DEBUG else subprocess.DEVNULL,
+                    text=True,
+                    bufsize=1,
+                )
+            except OSError as e:
+                print(f"[nostrctl: watch {source_type} failed to spawn nak: {e}]", file=sys.stderr)
+                if not stream:
+                    break
+                stop_event.wait(backoff)
+                backoff = min(backoff * 2, 60)
+                continue
+
+            with procs_lock:
+                active_procs.append(proc)
+            try:
+                assert proc.stdout is not None
+                for raw_line in proc.stdout:
+                    if stop_event.is_set():
+                        break
+                    line = raw_line.strip()
+                    if not line.startswith("{"):
+                        continue
+                    try:
+                        ev = json.loads(line)
+                    except json.JSONDecodeError:
+                        continue
+                    if isinstance(ev, dict) and "id" in ev and "kind" in ev:
+                        backoff = 2
+                        ev_queue.put((source_type, ev))
+                proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+            finally:
+                with procs_lock:
+                    if proc in active_procs:
+                        active_procs.remove(proc)
+
+            if not stream or stop_event.is_set():
+                break
+            _debug(f"watch {source_type} exited rc={proc.returncode}; reconnecting in {backoff}s")
+            stop_event.wait(backoff)
+            backoff = min(backoff * 2, 60)
+
+        ev_queue.put(("__done__", source_type))
+
+    threads = []
+    last_note_ts = [(now_ts - DM_LOOKBACK_SECONDS) if args.backfill else now_ts]
+    dm_relay_cache = {}
+    dm_history = {}
+    rate_buckets = {}
+    if "notes" in kinds:
+        t = threading.Thread(
+            target=_reader,
+            args=(
+                "note",
+                lambda: _build_notes_nak_args(
+                    senders, agent_hex, args.all_notes, last_note_ts[0], notes_relays, stream
+                ),
+            ),
+            daemon=True,
+        )
+        threads.append(t)
+    if "dms" in kinds:
+        t = threading.Thread(
+            target=_reader,
+            args=(
+                "dm",
+                lambda: _build_dms_nak_args(
+                    agent_hex, int(time.time()) - DM_LOOKBACK_SECONDS, dm_relays, stream
+                ),
+            ),
+            daemon=True,
+        )
+        threads.append(t)
+
+    for t in threads:
+        t.start()
+
+    remaining_readers = len(threads)
+    try:
+        while remaining_readers > 0 and not stop_event.is_set():
+            try:
+                item = ev_queue.get(timeout=0.5)
+            except queue.Empty:
+                continue
+            source_type, ev = item
+            if source_type == "__done__":
+                remaining_readers -= 1
+                continue
+
+            outer_id = ev["id"]
+            if outer_id in seen:
+                continue
+
+            now_ev = int(time.time())
+            if source_type == "dm":
+                rumor = unwrap_gift_wrap(ev, sign_env)
+                if not rumor:
+                    seen[outer_id] = now_ev
+                    save_seen_ids(seen_path, seen)
+                    continue
+                trust = classify_sender(rumor.get("pubkey"), op_hex, allow_hex, agent_hex=agent_hex)
+                if not trust:
+                    seen[outer_id] = now_ev
+                    save_seen_ids(seen_path, seen)
+                    continue
+                cached = dm_relay_cache.get(rumor["pubkey"])
+                if cached and (now_ev - cached[1]) < 3600:
+                    reply_relays = cached[0]
+                else:
+                    reply_relays = resolve_dm_relays(rumor["pubkey"], dm_relays)
+                    dm_relay_cache[rumor["pubkey"]] = (reply_relays, now_ev)
+                peer_hist = list(dm_history.get(rumor["pubkey"], []))
+                payload = normalize_watch_event(
+                    rumor,
+                    "dm",
+                    trust,
+                    outer_id=outer_id,
+                    reply_relays=reply_relays,
+                    thread_context=peer_hist,
+                )
+                hist_entry = {
+                    "id": rumor["id"],
+                    "pubkey": payload["pubkey"],
+                    "npub": payload["npub"],
+                    "created_at": payload["created_at"],
+                    "content": payload["content"],
+                }
+                dm_history[rumor["pubkey"]] = (peer_hist + [hist_entry])[-MAX_THREAD_CONTEXT:]
+            else:
+                trust = classify_sender(ev.get("pubkey"), op_hex, allow_hex, agent_hex=agent_hex)
+                if not trust:
+                    continue
+                ev_ts = int(ev.get("created_at", 0))
+                if ev_ts > last_note_ts[0]:
+                    last_note_ts[0] = ev_ts
+                root_id, ancestor_ids = extract_thread_e_tags(ev.get("tags", []))
+                thread_ctx = fetch_note_thread(ancestor_ids, notes_relays)
+                payload = normalize_watch_event(
+                    ev,
+                    "note",
+                    trust,
+                    reply_relays=notes_relays,
+                    thread_context=thread_ctx,
+                    root_id=root_id,
+                )
+
+            if not _check_rate_limit(rate_buckets, payload["pubkey"], args.rate_limit, now_ev):
+                seen[outer_id] = now_ev
+                save_seen_ids(seen_path, seen, now=now_ev)
+                print(
+                    f"[nostrctl: rate-limited {payload['trust']} {payload['npub']} "
+                    f"({args.rate_limit}/min); skipped {outer_id}]",
+                    file=sys.stderr,
+                )
+                continue
+
+            if not args.ack_on_success:
+                seen[outer_id] = now_ev
+                save_seen_ids(seen_path, seen, now=now_ev)
+
+            ok = dispatch_event(payload, args.on_event, timeout=args.timeout)
+            if args.ack_on_success and ok:
+                seen[outer_id] = now_ev
+                save_seen_ids(seen_path, seen, now=now_ev)
+    finally:
+        stop_event.set()
+        _terminate_procs()
+        signal.signal(signal.SIGINT, prev_int)
+        signal.signal(signal.SIGTERM, prev_term)
+
+
+def cmd_reply(args):
+    to_hex = _parse_pubkey_arg(args.to, "--to")
+    message = sys.stdin.read() if args.message == "-" else args.message
+    if not message or not message.strip():
+        _err("reply message cannot be empty", code=2)
+
+    saved = load_saved_identity() if not args.dry_run else None
+    sign_env = None if args.dry_run else load_signing_env(args.nsec_file)
+    agent_hex = _resolve_agent_pubkey(saved, sign_env) if not args.dry_run else None
+
+    relays = parse_relays(args.relay)
+    if not relays:
+        if args.mode == "nip17" and not args.dry_run:
+            relays = resolve_dm_relays(to_hex, DEFAULT_RELAYS)
+        else:
+            relays = list(DEFAULT_RELAYS)
+
+    if args.mode == "note" and not args.reply_to:
+        _err("--reply-to <event-id> is required for --mode note", code=2)
+
+    if args.dry_run:
+        plan = {
+            "dry_run": True,
+            "mode": args.mode,
+            "to": to_hex,
+            "to_npub": hex_to_npub(to_hex),
+            "reply_to": args.reply_to,
+            "root": args.root,
+            "relays": relays,
+            "message_len": len(message),
+        }
+        print(json.dumps(plan, indent=1) if args.json else f"[dry-run] would send {args.mode} reply to {hex_to_npub(to_hex)} via {', '.join(relays)}")
+        return
+
+    if args.mode == "nip17":
+        if not agent_hex:
+            _err("cannot determine agent pubkey for NIP-17 reply", code=2)
+        rumor = {
+            "kind": 14,
+            "pubkey": agent_hex,
+            "created_at": int(time.time()),
+            "tags": [["p", to_hex]],
+            "content": message,
+        }
+        wrap = run_nak(
+            ["gift", "wrap", "-p", to_hex],
+            stdin_text=json.dumps(rumor, ensure_ascii=False) + "\n",
+            timeout=args.timeout,
+            env=sign_env,
+        )
+        if wrap.returncode != 0 or not wrap.stdout.strip():
+            _err(wrap.stderr.strip() or "nak gift wrap failed", code=1)
+        wrapped_events = parse_jsonl_events(wrap.stdout)
+        if not wrapped_events or wrapped_events[0].get("kind") != 1059:
+            _err("nak gift wrap did not produce a kind-1059 event", code=1)
+        wrapped_ev = wrapped_events[0]
+        pub = run_nak(
+            ["event", "--auth"] + relays,
+            stdin_text=json.dumps(wrapped_ev, separators=(",", ":"), ensure_ascii=False) + "\n",
+            timeout=args.timeout,
+            env=sign_env,
+        )
+        if pub.returncode != 0:
+            _err(pub.stderr.strip() or "failed to publish NIP-17 gift wrap", code=1)
+        result = {"mode": "nip17", "id": wrapped_ev["id"], "to": to_hex, "relays": relays}
+    else:
+        ev_args = ["event", "-k", "1"]
+        if args.root and args.root.lower() != args.reply_to.lower():
+            ev_args += ["-t", f"e={args.root.lower()};;root", "-t", f"e={args.reply_to.lower()};;reply"]
+        else:
+            ev_args += ["-t", f"e={args.reply_to.lower()};;root"]
+        ev_args += ["-p", to_hex, "-c", message, "--auth"] + relays
+        pub = run_nak(ev_args, timeout=args.timeout, env=sign_env)
+        if pub.returncode != 0:
+            _err(pub.stderr.strip() or "failed to publish kind-1 reply", code=1)
+        published = parse_jsonl_events(pub.stdout)
+        ev_id = published[0]["id"] if published else ""
+        result = {
+            "mode": "note",
+            "id": ev_id,
+            "to": to_hex,
+            "reply_to": args.reply_to,
+            "root": args.root,
+            "relays": relays,
+        }
+
+    if args.json:
+        print(json.dumps(result, indent=1))
+    else:
+        print(f"sent {result['mode']} reply id={result['id']} relays={','.join(relays)}")
+
+
 # ---------- CLI wiring ----------
 
 
@@ -1069,8 +1856,9 @@ Environment:
 
 IDENTITY_EXAMPLES = """Examples:
   nostrctl identity show --json
-  nostrctl identity init --generate --dry-run
-  nostrctl identity init --nsec-file /path/to/0600.nsec
+  nostrctl identity init --generate --operator npub1... --dry-run
+  nostrctl identity set-operator npub1...
+  nostrctl identity allow add npub1...
 """
 
 IDENTITY_SHOW_EXAMPLES = """Examples:
@@ -1079,10 +1867,17 @@ IDENTITY_SHOW_EXAMPLES = """Examples:
 """
 
 IDENTITY_INIT_EXAMPLES = """Examples:
-  nostrctl identity init --generate --dry-run
-  nostrctl identity init --generate
+  nostrctl identity init --generate --operator npub1... --dry-run
+  nostrctl identity init --generate --operator npub1... --allow npub1...
   nostrctl identity init --nsec-file /path/to/0600.nsec
   nostrctl identity init --bunker-file /path/to/0600.bunker --npub npub1...
+"""
+
+WATCH_EXAMPLES = """Examples:
+  nostrctl watch --dry-run
+  nostrctl watch --once --backfill
+  nostrctl watch --on-event 'python3 skills/nostr/scripts/on_event_conversation.py'
+  nostrctl watch --all-notes --kinds notes,dms --relay wss://relay.primal.net
 """
 
 HEX_EXAMPLES = """Examples:
@@ -1193,11 +1988,53 @@ def main(argv=None):
     mode.add_argument("--nsec-file", help="point to an operator-provided 0600 key file")
     mode.add_argument("--bunker-file", help="copy a 0600 file containing a bunker:// URI")
     p.add_argument("--npub", help="optional public npub to record alongside --bunker-file")
+    p.add_argument("--operator", help="operator npub or hex pubkey allowed to trigger the agent")
+    p.add_argument(
+        "--allow",
+        action="append",
+        help=f"additional allowed npub or hex pubkey (repeatable, max {MAX_ALLOWLIST})",
+    )
     p.add_argument("--force", action="store_true", help="overwrite an existing saved identity")
     p.add_argument("--dry-run", action="store_true", help="preview identity setup without writing files")
     p.add_argument("--json", action="store_true")
     _add_debug_flag(p)
     p.set_defaults(func=cmd_identity_init)
+
+    p = id_sub.add_parser(
+        "set-operator",
+        help="set or update the primary operator npub/hex in identity.json",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    p.add_argument("pubkey", help="operator npub or 64-char hex pubkey")
+    p.add_argument("--dry-run", action="store_true")
+    p.add_argument("--json", action="store_true")
+    _add_debug_flag(p)
+    p.set_defaults(func=cmd_identity_set_operator)
+
+    allow_p = id_sub.add_parser(
+        "allow",
+        help=f"manage limited allowlist of additional pubkeys (max {MAX_ALLOWLIST})",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    _add_debug_flag(allow_p)
+    allow_sub = allow_p.add_subparsers(dest="allow_cmd", required=True)
+
+    p = allow_sub.add_parser("list", help="list allowlisted pubkeys")
+    p.add_argument("--json", action="store_true")
+    _add_debug_flag(p)
+    p.set_defaults(func=cmd_identity_allow)
+
+    p = allow_sub.add_parser("add", help="add a pubkey to the allowlist")
+    p.add_argument("pubkey", help="npub or 64-char hex pubkey")
+    p.add_argument("--json", action="store_true")
+    _add_debug_flag(p)
+    p.set_defaults(func=cmd_identity_allow)
+
+    p = allow_sub.add_parser("remove", help="remove a pubkey from the allowlist")
+    p.add_argument("pubkey", help="npub or 64-char hex pubkey")
+    p.add_argument("--json", action="store_true")
+    _add_debug_flag(p)
+    p.set_defaults(func=cmd_identity_allow)
 
     p = sub.add_parser(
         "hex",
@@ -1371,6 +2208,52 @@ def main(argv=None):
     p.add_argument("--json", action="store_true")
     _add_debug_flag(p)
     p.set_defaults(func=cmd_blossom_upload)
+
+    p = sub.add_parser(
+        "watch",
+        help="stream (or --once poll) operator/allowlist kind-1 mentions and NIP-17 DMs",
+        epilog=WATCH_EXAMPLES,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    p.add_argument("--operator", help="override operator npub or hex pubkey")
+    p.add_argument("--allow", action="append", help=f"extra allowed npub/hex (max {MAX_ALLOWLIST})")
+    p.add_argument("--kinds", default="notes,dms", help="comma-separated subset of notes,dms (default: notes,dms)")
+    p.add_argument(
+        "--all-notes",
+        action="store_true",
+        help="watch all kind-1 notes from operator/allowlist (default: mentions/replies tagging the agent)",
+    )
+    p.add_argument("--relay", action="append", help="relay URL(s) for notes (and DM fallback)")
+    p.add_argument("--dm-relay", action="append", help="override kind-10050 DM inbox relay URL(s)")
+    p.add_argument("--once", action="store_true", help="one-shot poll until EOSE instead of streaming")
+    p.add_argument("--backfill", action="store_true", help="process unseen events from the lookback window on first run")
+    p.add_argument("--on-event", help="command to run per event (receives normalized JSON on stdin)")
+    p.add_argument("--ack-on-success", action="store_true", help="mark event seen only after --on-event exits 0")
+    p.add_argument("--state-file", help="override watch-seen.json path")
+    p.add_argument("--nsec-file", help="path to 0600 key file for DM unwrapping")
+    p.add_argument("--rate-limit", type=int, default=10, help="max callbacks per sender per minute; 0 disables (default 10)")
+    p.add_argument("--timeout", type=int, default=120, help="per-callback timeout in seconds (default 120)")
+    p.add_argument("--dry-run", action="store_true", help="print resolved watch plan as JSON and exit")
+    _add_debug_flag(p)
+    p.set_defaults(func=cmd_watch)
+
+    p = sub.add_parser(
+        "reply",
+        help="send a NIP-17 DM or kind-1 note reply using the saved agent identity",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    p.add_argument("--mode", choices=["nip17", "note"], required=True, help="reply transport mode")
+    p.add_argument("--to", required=True, help="recipient npub or 64-char hex pubkey")
+    p.add_argument("--reply-to", help="event ID being replied to (required for --mode note)")
+    p.add_argument("--root", help="optional NIP-10 root event ID for threaded kind-1 replies")
+    p.add_argument("--relay", action="append", help="target relay URL(s) (repeatable or comma-separated)")
+    p.add_argument("--message", "-m", required=True, help="reply text (or '-' to read from stdin)")
+    p.add_argument("--nsec-file", help="path to 0600 key file for signing")
+    p.add_argument("--timeout", type=int, default=45)
+    p.add_argument("--dry-run", action="store_true")
+    p.add_argument("--json", action="store_true")
+    _add_debug_flag(p)
+    p.set_defaults(func=cmd_reply)
 
     args = ap.parse_args(argv)
     DEBUG = bool(getattr(args, "debug", False))
