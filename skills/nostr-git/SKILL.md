@@ -16,13 +16,14 @@ metadata:
 
 Load when publishing a repo, submitting a PR, managing NIP-34 issues, cloning/inspecting a repo hosted on a Nostr-native git forge (NIP-34 GRASP / `ngit` / `gitworkshop.dev`, or legacy `htree://`), or evaluating/building a NIP-34 browser frontend.
 
-**Standing preference:** Publish through standard **NIP-34 + GRASP** (`ngit` CLI, `nostr://` remotes, visible on `gitworkshop.dev`) as the primary path — plain git smart-HTTP plus one signed state event (kind 30618), instant `ls-remote`, no blob-pack upload dance. Use `htree` only for repos already hosted on `htree`.
+**Standing preference:** Publish through standard **NIP-34 + multi-GRASP** (`ngit` CLI, `nostr://` remotes, replicated across 2+ GRASP servers) as the primary path — plain git smart-HTTP plus one signed state event (kind 30618), instant `ls-remote`, no blob-pack upload dance, and interchangeable static web viewers (`gitano`, `gitworkshop.dev`, `viewsource.win`). Include a personal GRASP server (e.g., Pyramid / `khatru/grasp`) when available, and **default to 2+ public GRASP servers** (such as `relay.ngit.dev`, `gitnostr.com`, `basspistol.org`) when no personal GRASP server exists. Use `htree` only for repos already hosted on `htree`.
 
 Supporting references (relative to this skill):
+- `references/nip34-proposals.md` — submitting, reviewing, merging, and closing NIP-34 patches (1617) and branch PRs (1618/1619) with `ngit`, `nak`, and `nostrctl.py git`.
 - `references/nip34-issues.md` — kind-1621 issues and kind-1630..1633 status events as a protocol-native task queue.
 - `references/grasp01-server.md` — server-side GRASP-01 implementation, push auth, pkt-line framing, interop, and testing.
 
-## Publishing to NIP-34 GRASP (`ngit` CLI — primary path)
+## Publishing to NIP-34 multi-GRASP (`ngit` CLI — primary path)
 
 1. Install `ngit` + `git-remote-nostr` into your user-local bin directory on `PATH` (ask before installing packages/binaries).
 2. Configure identity without putting keys on argv/stdout:
@@ -30,26 +31,49 @@ Supporting references (relative to this skill):
    ngit --nsec-file <0600-key-file> account login --offline --secret-storage file
    ngit account whoami --json   # public npub only
    ```
-3. Initialize announcement:
+3. Initialize announcement across **2+ GRASP servers** (include your personal GRASP server if you run one; otherwise use 2+ healthy public GRASP servers such as `relay.ngit.dev`, `gitnostr.com`, `basspistol.org`):
    ```bash
    ngit init -d -q --name <repo>
    ```
-   Publishes kind-30617 (`d=<repo>`, `clone=<GRASP>/<npub>/<repo>.git`, `web` URL) and switches `origin` to `nostr://...`. Keep `--name` identical to any existing `d`-tag so `a=30617:<pubkey>:<repo>` issue anchors do not break.
-4. **First-publish gotcha:** `ngit` broadcasts the announcement to its default relay set, which may miss the GRASP instances' own relays (causing `failed to push to any git server`). Fix by fetching the signed event verbatim and republishing it via stdin:
+   Publishes kind-30617 with `d=<repo>`, earliest unique commit `["r", "<root-sha>", "euc"]` (identifies the repo across forks and mirrors), multiple `clone` URLs (`https://<grasp-host>/<npub>/<repo>.git`), matching `relays` (`wss://<grasp-host>`), and optional `web` URL, and switches `origin` to `nostr://...`. Keep `--name` identical to any existing `d`-tag so `a=30617:<pubkey>:<repo>` issue and proposal anchors do not break.
+4. **First-publish gotcha:** `ngit` broadcasts the announcement to its default relay set, which may miss one of your target GRASP servers' relays (causing `failed to push to any git server`). Fix by fetching the signed event verbatim and republishing it via stdin to every announced relay:
    ```bash
-   nak req -k 30617 -a <pubkey> > event.json
-   cat event.json | nak event wss://relay.ngit.dev wss://gitnostr.com
+   nak req -k 30617 -a <pubkey> -d <repo> > event.json
+   cat event.json | nak event wss://relay.ngit.dev wss://gitnostr.com wss://basspistol.org
    ```
    (Use `nak event` with unmodified stdin JSON — not `nak publish`, which creates a kind-1 note.)
-5. Push state + pack with plain git (not `ngit sync`, which is a no-op until a kind-30618 state event exists):
+5. Push state (kind-30618) + pack with plain git (not `ngit sync`, which is a no-op until a kind-30618 state event exists):
    ```bash
    git push -u origin <default-branch>
    ```
-6. **Read-back verification (mandatory):**
+6. **Multi-GRASP read-back verification (mandatory):**
+   Confirm the pushed refs match the signed kind-30618 state on **every** announced GRASP server — either via `nostrctl.py git verify` or manual `git ls-remote`:
    ```bash
+   python3 ../nostr/scripts/nostrctl.py git verify 30617:<hex-pubkey>:<repo>
    git ls-remote https://relay.ngit.dev/<npub>/<repo>.git refs/heads/<default-branch>
    ```
-   Confirm the pushed SHA appears on every configured GRASP server. Future pushes are plain `git push origin <branch>`.
+   Future pushes are plain `git push origin <branch>`.
+
+### Proposals (patches & PRs), issues, and mechanical triage
+
+- Manage NIP-34 proposals (`kind 1617` patches, `kind 1618` PRs, `kind 1619` updates) and issues (`kind 1621`) natively on the repo's announced relays — see `references/nip34-proposals.md` and `references/nip34-issues.md`.
+- Reconcile open/merged/closed items mechanically instead of eyeballing relays:
+  ```bash
+  python3 ../nostr/scripts/nostrctl.py git list 30617:<hex-pubkey>:<repo> --state open
+  python3 ../nostr/scripts/nostrctl.py git status <root-event-id> --repo 30617:<hex-pubkey>:<repo> --status applied --merge-commit <sha>
+  ```
+
+### Visual verification & interchangeable static viewers
+
+Because repo metadata, issues, proposals, and status events live on Nostr relays and git objects live on CORS-enabled GRASP HTTP servers, any NIP-34 frontend can view the same repo without lock-in:
+- **Gitano (`nsite` static client):** `https://36j5hgdu9ox7cjssae4rk1mc9fqb1ibd6ibbmi9h1fzzr095skgitano.nsite.lol/<npub>/<repo>` (reads relays + fetches git trees over CORS Smart HTTP via `@fiatjaf/git-natural-api`).
+- **GitWorkshop:** `https://gitworkshop.dev/<npub>/<repo>`
+- **ViewSource:** `https://viewsource.win/<npub>/<repo>`
+- **Running `gitano` locally** (offline/operator-controlled verification without vendoring JS bundles): clone fiatjaf's `gitano` repo directly from GRASP (`https://relay.ngit.dev/npub180cvv07tjdrrgpa0j7j7tmnyl2yr6yr7l8j4s3evf6u64th6gkwsyjh6w6/gitano.git` or `gitnostr.com`), inspect `package.json`, install dependencies with user approval, and start its local dev/static server.
+
+### Go modules over GRASP (`grasp-go-proxy`)
+
+- Go projects hosted purely on NIP-34/GRASP (no GitHub mirror) can still be consumed as standard Go modules by placing a `grasp-go-proxy` service (fiatjaf's NIP-34 Go module proxy, hosted on GRASP under his npub) behind your vanity import domain so `go get <domain>/<repo>` resolves `go-import` / `GOPROXY` requests directly from NIP-34 announcements and GRASP git servers.
 
 ### Co-maintainers & mirror teardown
 

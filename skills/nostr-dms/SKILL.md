@@ -40,7 +40,7 @@ nak req -k 10050 -a <recipient-pubkey> -l 1 wss://relay.primal.net wss://relay.s
 ## Delivery & security rules
 
 - **Always resolve the recipient's kind-10050 relay list first:** Publish gift wraps to their declared DM inbox relays, not arbitrary public relays. Fall back to their NIP-65 read relays only if no kind-10050 exists.
-- **Relay acceptance & deduplication:** Public relays can time out or drop older wraps; publish to 2–3 healthy relays and verify with readback where appropriate. On inbound watchers, deduplicate by gift-wrap event ID globally (e.g., process-wide lock/set) to avoid double-processing across concurrent relay connections.
+- **Relay acceptance & deduplication:** Public relays can time out or drop older wraps; publish to 2–3 healthy relays and verify with readback where appropriate. On inbound watchers (such as `nostrctl.py watch`, which handles the 3-day lookback window, `watch-seen.json` deduplication, and `nak gift unwrap` sender verification automatically), deduplicate by outer gift-wrap event ID globally to avoid double-processing across relays or reconnects.
 - **Privacy hygiene:** Never log decrypted DM plaintext or `nsec` keys to shared workspace files, git repos, or chat transcripts.
 - **Client compatibility note:** Some specialized chat apps use custom pairwise/double-ratchet protocols and do not ingest standard NIP-17 gift wraps; confirm the peer's client supports NIP-17 before assuming silent delivery failure is a relay bug.
 - **NIP-04 legacy warning:** Do not build new DM features on NIP-04 (kind 4); it leaks metadata and uses weaker malleable CBC encryption.
