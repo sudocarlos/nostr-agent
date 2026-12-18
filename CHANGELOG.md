@@ -5,6 +5,14 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.0] - 2026-12-18
+
+### Added
+- Nostr-native git & project management default rule in `rules/AGENTS.md` recommending NIP-34 + multi-GRASP hosting (personal server when available, defaulting to 2+ public GRASP servers otherwise) and NIP-34 issues (`1621`) / proposals (`1617`/`1618`) for Nostr projects.
+- `skills/nostr-git/references/nip34-proposals.md` covering contributor and maintainer workflows for NIP-34 patches (`1617`), branch Pull Requests (`1618`/`1619`), status lifecycle (`1630`–`1633` with `merge-commit`/`applied-as-commits`), `ngit` + `nak` fallback, and multi-relay readback.
+- Visual verification & interchangeable viewer guidance (`gitano` nsite, `gitworkshop.dev`, `viewsource.win`, plus local `gitano` clone/run instructions) and minimal `grasp-go-proxy` Go module note in `skills/nostr-git/SKILL.md`.
+- `nostrctl.py git` subcommand group (`git list`, `git status`, `git verify`) with offline unit tests for NIP-34 reconciliation, status publishing + multi-relay readback, and multi-GRASP ref verification.
+
 ## [0.2.0] - 2026-12-17
 
 ### Added
