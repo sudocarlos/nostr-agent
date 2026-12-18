@@ -7,6 +7,7 @@ Core rules for agents developing for and using Nostr.
 - **Never cite NIPs or event kinds from memory:** verify against `nak nip`, `nak kind <n>`, or the live `nostr-protocol/nips` index before designing or implementing.
 - **Reject unrecommended NIPs for new work:** do not build new features on deprecated/unrecommended specs (such as NIP-04 DMs or NIP-96 uploads) — use NIP-17/NIP-44 and Blossom (BUD-01/11).
 - **Scout Nostr first:** before building a new Nostr tool, client, or library from scratch, run `ngitscout` (searches NIP-34 Nostr repos first, then GitHub and GitLab).
+- **Default to Nostr-native git & project management for Nostr projects:** unless the user explicitly asks for GitHub or GitLab, host new Nostr repositories on **NIP-34 + multi-GRASP** (2+ GRASP servers in parallel — include a personal GRASP server when available, and default to 2+ public GRASP servers when none exists) and track issues (`kind 1621`) and proposals (`kind 1617` patches / `kind 1618` PRs) on NIP-34 relays (load `nostr-git`).
 
 ## Key & Wallet Custody
 
