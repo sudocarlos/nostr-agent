@@ -2235,13 +2235,13 @@ def cmd_git_status(args):
         return
 
     sign_env = load_signing_env(args.nsec_file)
-    ev_args = ["event", "-k", str(kind)]
-    for t in tags:
-        ev_args += ["-t", f"{t[0]}={';'.join(t[1:])}"]
-    if content:
-        ev_args += ["-c", content]
-    ev_args += ["--auth"] + relays
-    pub = run_nak(ev_args, timeout=args.timeout, env=sign_env)
+    unsigned = {"kind": kind, "tags": tags, "content": content}
+    pub = run_nak(
+        ["event", "--auth"] + relays,
+        stdin_text=json.dumps(unsigned, separators=(",", ":"), ensure_ascii=False) + "\n",
+        timeout=args.timeout,
+        env=sign_env,
+    )
     if pub.returncode != 0:
         _err(pub.stderr.strip() or f"failed to publish kind-{kind} status event", code=1)
     published = parse_jsonl_events(pub.stdout)
