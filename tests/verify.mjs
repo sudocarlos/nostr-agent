@@ -919,6 +919,45 @@ shown = nostrctl.summarize_nip34_item(ev_a, related_show, fiatjaf_hex, meta["mai
 assert shown["item"]["status"] == "applied" and shown["body"] == "Issue body"
 assert [e["type"] for e in shown["timeline"]] == ["comment", "status"]
 assert shown["timeline"][1]["authorized"] is True and shown["timeline"][1]["merge_commit"] == "deadbeef"
+
+# _push_and_verify_grasp + short-SHA tip normalization against a local bare repo
+with tempfile.TemporaryDirectory() as src_dir, tempfile.TemporaryDirectory() as bare_dir:
+    _sp.run(["git", "init", "--bare", bare_dir], check=True, stdout=_sp.DEVNULL, stderr=_sp.DEVNULL)
+    _sp.run(["git", "init", "-b", "main", src_dir], check=True, stdout=_sp.DEVNULL, stderr=_sp.DEVNULL)
+    _sp.run(["git", "-C", src_dir, "config", "user.email", "test@example.com"], check=True)
+    _sp.run(["git", "-C", src_dir, "config", "user.name", "Test"], check=True)
+    with open(os.path.join(src_dir, "file.txt"), "w", encoding="utf-8") as fh:
+        fh.write("v1\\n")
+    _sp.run(["git", "-C", src_dir, "add", "file.txt"], check=True)
+    _sp.run(["git", "-C", src_dir, "commit", "-m", "init"], check=True, stdout=_sp.DEVNULL)
+    full_sha = _sp.check_output(["git", "-C", src_dir, "rev-parse", "HEAD"], text=True).strip()
+    _, norm_tip, _ = nostrctl._resolve_local_git_pr_refs(cwd=src_dir, tip=full_sha[:8], merge_base=full_sha)
+    assert norm_tip == full_sha
+    push_res, push_ok = nostrctl._push_and_verify_grasp(norm_tip, f"refs/nostr/{pr_id}", [bare_dir], cwd=src_dir)
+    assert push_ok is True and len(push_res) == 1 and push_res[0]["verified"] is True
+
+# git show CLI wiring (--json and text) with mocked run_nak
+orig_run_nak = nostrctl.run_nak
+def _fake_show_nak(args, **_kw):
+    if "-d" in args:
+        return _sp.CompletedProcess(["nak"] + args, 0, json.dumps(repo_ev) + "\\n", "")
+    if "1617" in args and "1621" in args:
+        return _sp.CompletedProcess(["nak"] + args, 0, json.dumps(ev_a) + "\\n", "")
+    return _sp.CompletedProcess(["nak"] + args, 0, "".join(json.dumps(e) + "\\n" for e in related_show), "")
+nostrctl.run_nak = _fake_show_nak
+try:
+    out_json = io.StringIO()
+    with contextlib.redirect_stdout(out_json):
+        nostrctl.main(["git", "show", "6bef1ad7", "--repo", atag, "--relay", "wss://relay.ngit.dev", "--json"])
+    show_res = json.loads(out_json.getvalue())
+    assert show_res["item"]["id"] == ev_a["id"] and show_res["item"]["status"] == "applied"
+    out_txt = io.StringIO()
+    with contextlib.redirect_stdout(out_txt):
+        nostrctl.main(["git", "show", "6bef1ad7", "--repo", atag, "--relay", "wss://relay.ngit.dev"])
+    assert "[applied] issue " + ev_a["id"] in out_txt.getvalue()
+    assert "Subject: First" in out_txt.getvalue()
+finally:
+    nostrctl.run_nak = orig_run_nak
 `;
 
   const pyUnit = spawnSync(

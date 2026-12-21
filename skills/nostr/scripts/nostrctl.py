@@ -1965,6 +1965,11 @@ def _resolve_local_git_pr_refs(cwd=None, branch=None, tip=None, merge_base=None)
         if tp.returncode != 0 or not tp.stdout.strip():
             raise ValueError(f"could not resolve git tip SHA (pass --tip): {tp.stderr.strip()}")
         tip = tp.stdout.strip()
+    elif len(tip.strip()) < 40:
+        # Expand abbreviated SHAs so git ls-remote full-SHA verification matches.
+        tp = _git_run(["rev-parse", "--verify", tip.strip()], cwd=cwd, timeout=15)
+        if tp.returncode == 0 and tp.stdout.strip():
+            tip = tp.stdout.strip()
     if not merge_base:
         for base_ref in ("origin/HEAD", "origin/main", "origin/master", "main", "master"):
             mb = _git_run(["merge-base", tip, base_ref], cwd=cwd, timeout=15)
@@ -2632,6 +2637,65 @@ def cmd_git_status(args):
         _err(f"readback failed on relays: {', '.join(missing_relays)}", code=1)
 
 
+def _fetch_repo_pr_context(owner_hex, repo_id, relays, clones, timeout=45):
+    seed_relays = relays or list(DEFAULT_GRASP_RELAYS)
+    repo_ev = _fetch_latest_repo_event(30617, owner_hex, repo_id, seed_relays, timeout=timeout)
+    meta = extract_repo_meta(repo_ev) if repo_ev else {"relays": [], "clones": [], "euc": ""}
+    if not relays:
+        relays = meta["relays"] or list(DEFAULT_GRASP_RELAYS)
+    if not clones:
+        clones = [c for c in meta["clones"] if c.startswith(("https://", "http://"))]
+    return relays, clones, meta.get("euc", "")
+
+
+def _publish_and_push_pr_ref(
+    args, kind, tags, content, canonical_atag, tip, relays, clones, label, extra_result=None
+):
+    sign_env = load_signing_env(args.nsec_file)
+    unsigned = {"kind": kind, "tags": tags, "content": content}
+    published_ev, readback, missing_relays = _publish_and_readback(
+        unsigned, relays, sign_env, expected_kind=kind, timeout=args.timeout, auth=args.auth
+    )
+    ev_id = published_ev["id"]
+    ref_name = f"refs/nostr/{ev_id}"
+
+    push_results = []
+    push_ok = True
+    if not args.no_push:
+        push_results, push_ok = _push_and_verify_grasp(
+            tip, ref_name, clones, cwd=args.cwd, timeout=args.timeout
+        )
+
+    ok = (not missing_relays) and push_ok
+    result = {"id": ev_id, "kind": kind}
+    if extra_result:
+        result.update(extra_result)
+    result.update({
+        "repo": canonical_atag,
+        "tip": tip,
+        "ref": ref_name,
+        "readback": readback,
+        "push": push_results,
+        "ok": ok,
+    })
+    if args.json:
+        print(json.dumps(result, indent=1))
+    else:
+        print(
+            f"published kind {kind} {label} id={ev_id} tip={tip[:12]} "
+            f"relays={len(relays) - len(missing_relays)}/{len(relays)} "
+            f"pushed={sum(1 for r in push_results if r['verified'])}/{len(push_results)}"
+        )
+    if not ok:
+        problems = []
+        if missing_relays:
+            problems.append(f"readback failed on {', '.join(missing_relays)}")
+        if not push_ok:
+            failed_urls = [r["url"] for r in push_results if not r["verified"]]
+            problems.append(f"push/ls-remote failed on {', '.join(failed_urls)}")
+        _err("; ".join(problems), code=1)
+
+
 def cmd_git_pr(args):
     try:
         owner_hex, repo_id, canonical_atag = _resolve_repo_coord(args.repo, cwd=args.cwd)
@@ -2643,14 +2707,7 @@ def cmd_git_pr(args):
     clones = _parse_clones(args.clone)
     euc = ""
     if not args.dry_run:
-        seed_relays = relays or list(DEFAULT_GRASP_RELAYS)
-        repo_ev = _fetch_latest_repo_event(30617, owner_hex, repo_id, seed_relays, timeout=args.timeout)
-        meta = extract_repo_meta(repo_ev) if repo_ev else {"relays": [], "clones": [], "euc": ""}
-        if not relays:
-            relays = meta["relays"] or list(DEFAULT_GRASP_RELAYS)
-        if not clones:
-            clones = [c for c in meta["clones"] if c.startswith(("https://", "http://"))]
-        euc = meta.get("euc", "")
+        relays, clones, euc = _fetch_repo_pr_context(owner_hex, repo_id, relays, clones, timeout=args.timeout)
     elif not relays:
         relays = list(DEFAULT_GRASP_RELAYS)
 
@@ -2692,48 +2749,7 @@ def cmd_git_pr(args):
         )
         return
 
-    sign_env = load_signing_env(args.nsec_file)
-    unsigned = {"kind": kind, "tags": tags, "content": content}
-    published_ev, readback, missing_relays = _publish_and_readback(
-        unsigned, relays, sign_env, expected_kind=1618, timeout=args.timeout, auth=args.auth
-    )
-    pr_id = published_ev["id"]
-    ref_name = f"refs/nostr/{pr_id}"
-
-    push_results = []
-    push_ok = True
-    if not args.no_push:
-        push_results, push_ok = _push_and_verify_grasp(
-            tip, ref_name, clones, cwd=args.cwd, timeout=args.timeout
-        )
-
-    ok = (not missing_relays) and push_ok
-    result = {
-        "id": pr_id,
-        "kind": 1618,
-        "repo": canonical_atag,
-        "tip": tip,
-        "ref": ref_name,
-        "readback": readback,
-        "push": push_results,
-        "ok": ok,
-    }
-    if args.json:
-        print(json.dumps(result, indent=1))
-    else:
-        print(
-            f"published kind 1618 PR id={pr_id} tip={tip[:12]} "
-            f"relays={len(relays) - len(missing_relays)}/{len(relays)} "
-            f"pushed={sum(1 for r in push_results if r['verified'])}/{len(push_results)}"
-        )
-    if not ok:
-        problems = []
-        if missing_relays:
-            problems.append(f"readback failed on {', '.join(missing_relays)}")
-        if not push_ok:
-            failed_urls = [r["url"] for r in push_results if not r["verified"]]
-            problems.append(f"push/ls-remote failed on {', '.join(failed_urls)}")
-        _err("; ".join(problems), code=1)
+    _publish_and_push_pr_ref(args, kind, tags, content, canonical_atag, tip, relays, clones, "PR")
 
 
 def cmd_git_pr_update(args):
@@ -2756,14 +2772,7 @@ def cmd_git_pr_update(args):
         else:
             pr_author_hex = owner_hex
     else:
-        seed_relays = relays or list(DEFAULT_GRASP_RELAYS)
-        repo_ev = _fetch_latest_repo_event(30617, owner_hex, repo_id, seed_relays, timeout=args.timeout)
-        meta = extract_repo_meta(repo_ev) if repo_ev else {"relays": [], "clones": [], "euc": ""}
-        if not relays:
-            relays = meta["relays"] or list(DEFAULT_GRASP_RELAYS)
-        if not clones:
-            clones = [c for c in meta["clones"] if c.startswith(("https://", "http://"))]
-        euc = meta.get("euc", "")
+        relays, clones, euc = _fetch_repo_pr_context(owner_hex, repo_id, relays, clones, timeout=args.timeout)
 
         root_ev = None
         if _is_hex64(root_pr_id):
@@ -2822,49 +2831,18 @@ def cmd_git_pr_update(args):
         )
         return
 
-    sign_env = load_signing_env(args.nsec_file)
-    unsigned = {"kind": kind, "tags": tags, "content": content}
-    published_ev, readback, missing_relays = _publish_and_readback(
-        unsigned, relays, sign_env, expected_kind=1619, timeout=args.timeout, auth=args.auth
+    _publish_and_push_pr_ref(
+        args,
+        kind,
+        tags,
+        content,
+        canonical_atag,
+        tip,
+        relays,
+        clones,
+        f"update (PR {root_pr_id[:12]})",
+        extra_result={"root_pr_id": root_pr_id},
     )
-    update_id = published_ev["id"]
-    ref_name = f"refs/nostr/{update_id}"
-
-    push_results = []
-    push_ok = True
-    if not args.no_push:
-        push_results, push_ok = _push_and_verify_grasp(
-            tip, ref_name, clones, cwd=args.cwd, timeout=args.timeout
-        )
-
-    ok = (not missing_relays) and push_ok
-    result = {
-        "id": update_id,
-        "kind": 1619,
-        "root_pr_id": root_pr_id,
-        "repo": canonical_atag,
-        "tip": tip,
-        "ref": ref_name,
-        "readback": readback,
-        "push": push_results,
-        "ok": ok,
-    }
-    if args.json:
-        print(json.dumps(result, indent=1))
-    else:
-        print(
-            f"published kind 1619 update id={update_id} for PR {root_pr_id[:12]} tip={tip[:12]} "
-            f"relays={len(relays) - len(missing_relays)}/{len(relays)} "
-            f"pushed={sum(1 for r in push_results if r['verified'])}/{len(push_results)}"
-        )
-    if not ok:
-        problems = []
-        if missing_relays:
-            problems.append(f"readback failed on {', '.join(missing_relays)}")
-        if not push_ok:
-            failed_urls = [r["url"] for r in push_results if not r["verified"]]
-            problems.append(f"push/ls-remote failed on {', '.join(failed_urls)}")
-        _err("; ".join(problems), code=1)
 
 
 def cmd_git_issue(args):
