@@ -365,6 +365,14 @@ for help_argv in (
     ["crawl", "--help"],
     ["verify-ids", "--help"],
     ["blossom-upload", "--help"],
+    ["git", "--help"],
+    ["git", "list", "--help"],
+    ["git", "show", "--help"],
+    ["git", "pr", "--help"],
+    ["git", "pr-update", "--help"],
+    ["git", "issue", "--help"],
+    ["git", "status", "--help"],
+    ["git", "verify", "--help"],
 ):
     out = io.StringIO()
     try:
@@ -792,6 +800,125 @@ parsed_refs = nostrctl.parse_git_ls_remote("111\\trefs/heads/master\\n222\\trefs
 assert nostrctl.compare_repo_state(state_ev, parsed_refs)["in_sync"] is True
 drift = nostrctl.compare_repo_state(state_ev, {"refs/heads/master": "999"})
 assert drift["in_sync"] is False and len(drift["mismatched"]) == 1 and len(drift["missing"]) == 1
+
+# readback --relays accepts space-separated, comma-separated, and repeated flags
+import subprocess as _sp
+seen_rb_relays = []
+orig_run_nak = nostrctl.run_nak
+def _fake_readback_nak(args, **_kw):
+    seen_rb_relays.append(args[-1])
+    return _sp.CompletedProcess(["nak"] + args, 0, json.dumps({"id": pr_id, "kind": 1}) + "\\n", "")
+nostrctl.run_nak = _fake_readback_nak
+try:
+    for rb_argv, expected in (
+        (["readback", pr_id, "--relays", "wss://r1.example", "wss://r2.example", "--json"], ["wss://r1.example", "wss://r2.example"]),
+        (["readback", pr_id, "--relays", "wss://r1.example,wss://r2.example", "--json"], ["wss://r1.example", "wss://r2.example"]),
+        (["readback", pr_id, "--relays", "wss://r1.example", "--relays", "wss://r2.example", "--json"], ["wss://r1.example", "wss://r2.example"]),
+    ):
+        seen_rb_relays.clear()
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            nostrctl.main(rb_argv)
+        rb_res = json.loads(out.getvalue())
+        assert rb_res["all_found"] is True and seen_rb_relays == expected
+finally:
+    nostrctl.run_nak = orig_run_nak
+
+# parse_repo_remote_url handles nostr:// and GRASP smart-HTTP URLs
+assert nostrctl.parse_repo_remote_url(f"nostr://{fiatjaf_npub}/relay.ngit.dev/nostrlib") == (fiatjaf_hex, "nostrlib", atag)
+assert nostrctl.parse_repo_remote_url(f"https://relay.ngit.dev/{fiatjaf_npub}/nostrlib.git") == (fiatjaf_hex, "nostrlib", atag)
+assert nostrctl.parse_repo_remote_url(f"https://laantungir.net/grasp/{fiatjaf_npub}/nostrlib.git") == (fiatjaf_hex, "nostrlib", atag)
+
+# git pr --dry-run --json tag assembly + local git repo auto-detection
+with tempfile.TemporaryDirectory() as gdir:
+    _sp.run(["git", "init", "-b", "feat/demo", gdir], check=True, stdout=_sp.DEVNULL, stderr=_sp.DEVNULL)
+    _sp.run(["git", "-C", gdir, "config", "user.email", "test@example.com"], check=True)
+    _sp.run(["git", "-C", gdir, "config", "user.name", "Test"], check=True)
+    _sp.run(["git", "-C", gdir, "remote", "add", "origin", f"https://relay.ngit.dev/{fiatjaf_npub}/nostrlib.git"], check=True)
+    with open(os.path.join(gdir, "README.md"), "w", encoding="utf-8") as fh:
+        fh.write("hello\\n")
+    _sp.run(["git", "-C", gdir, "add", "README.md"], check=True)
+    _sp.run(["git", "-C", gdir, "commit", "-m", "init"], check=True, stdout=_sp.DEVNULL)
+    head_sha = _sp.check_output(["git", "-C", gdir, "rev-parse", "HEAD"], text=True).strip()
+
+    out = io.StringIO()
+    with contextlib.redirect_stdout(out):
+        nostrctl.main([
+            "git", "pr", "--cwd", gdir,
+            "--subject", "feat: demo pr",
+            "--body", "body text",
+            "--merge-base", head_sha,
+            "--clone", f"https://relay.ngit.dev/{fiatjaf_npub}/nostrlib.git",
+            "--relay", "wss://relay.ngit.dev",
+            "--dry-run", "--json",
+        ])
+    pr_plan = json.loads(out.getvalue())
+    assert pr_plan["dry_run"] is True and pr_plan["kind"] == 1618 and pr_plan["repo"] == atag
+    assert ["a", atag] in pr_plan["tags"]
+    assert ["p", fiatjaf_hex] in pr_plan["tags"]
+    assert ["subject", "feat: demo pr"] in pr_plan["tags"]
+    assert ["c", head_sha] in pr_plan["tags"]
+    assert ["branch-name", "feat/demo"] in pr_plan["tags"]
+    assert ["merge-base", head_sha] in pr_plan["tags"]
+    assert ["clone", f"https://relay.ngit.dev/{fiatjaf_npub}/nostrlib.git"] in pr_plan["tags"]
+
+    # git pr-update --dry-run --json tag assembly
+    out = io.StringIO()
+    with contextlib.redirect_stdout(out):
+        nostrctl.main([
+            "git", "pr-update", pr_id, "--cwd", gdir,
+            "--pr-author", contrib_hex,
+            "--merge-base", head_sha,
+            "--clone", f"https://relay.ngit.dev/{fiatjaf_npub}/nostrlib.git",
+            "--relay", "wss://relay.ngit.dev",
+            "--dry-run", "--json",
+        ])
+    up_plan = json.loads(out.getvalue())
+    assert up_plan["dry_run"] is True and up_plan["kind"] == 1619 and up_plan["root_pr_id"] == pr_id
+    assert ["E", pr_id] in up_plan["tags"] and ["e", pr_id] in up_plan["tags"]
+    assert ["P", contrib_hex] in up_plan["tags"] and ["p", fiatjaf_hex] in up_plan["tags"] and ["p", contrib_hex] in up_plan["tags"]
+    assert ["c", head_sha] in up_plan["tags"]
+
+# git issue --dry-run --json tag assembly
+out = io.StringIO()
+with contextlib.redirect_stdout(out):
+    nostrctl.main([
+        "git", "issue",
+        "--repo", f"30617:{fiatjaf_npub}:nostrlib",
+        "--subject", "Crash on empty input",
+        "--body", "Steps to reproduce",
+        "-t", "bug,urgent",
+        "-t", "cli",
+        "--relay", "wss://relay.ngit.dev",
+        "--dry-run", "--json",
+    ])
+iss_plan = json.loads(out.getvalue())
+assert iss_plan["dry_run"] is True and iss_plan["kind"] == 1621
+assert ["a", atag] in iss_plan["tags"] and ["p", fiatjaf_hex] in iss_plan["tags"]
+assert ["subject", "Crash on empty input"] in iss_plan["tags"]
+assert ["t", "bug"] in iss_plan["tags"] and ["t", "urgent"] in iss_plan["tags"] and ["t", "cli"] in iss_plan["tags"]
+assert iss_plan["content"] == "Steps to reproduce"
+
+# git show prefix matching (exact, 8-char prefix, ambiguous, missing) + timeline summary
+ev_a = {"id": "6bef1ad7" + "0" * 56, "kind": 1621, "pubkey": contrib_hex, "created_at": 100, "tags": [["subject", "First"], ["t", "bug"]], "content": "Issue body"}
+ev_b = {"id": "6bef1ad7" + "f" * 56, "kind": 1618, "pubkey": contrib_hex, "created_at": 105, "tags": [["subject", "Second"], ["c", "aaa1111"]], "content": "PR body"}
+assert nostrctl.resolve_nip34_prefix("6bef1ad7", [ev_a])["id"] == ev_a["id"]
+assert nostrctl.resolve_nip34_prefix("6bef1ad70", [ev_a, ev_b])["id"] == ev_a["id"]
+for bad_pref, pool in (("6bef1ad7", [ev_a, ev_b]), ("deadbeef", [ev_a]), ("abc", [ev_a])):
+    try:
+        nostrctl.resolve_nip34_prefix(bad_pref, pool)
+        raise AssertionError(f"expected ValueError for prefix {bad_pref}")
+    except ValueError:
+        pass
+
+related_show = [
+    {"id": "d" * 64, "kind": 1111, "pubkey": fiatjaf_hex, "created_at": 110, "tags": [["E", ev_a["id"]]], "content": "Looks good"},
+    {"id": "e" * 64, "kind": 1631, "pubkey": maint_hex, "created_at": 120, "tags": [["e", ev_a["id"], "", "root"], ["merge-commit", "deadbeef"]], "content": "Fixed"},
+]
+shown = nostrctl.summarize_nip34_item(ev_a, related_show, fiatjaf_hex, meta["maintainers"])
+assert shown["item"]["status"] == "applied" and shown["body"] == "Issue body"
+assert [e["type"] for e in shown["timeline"]] == ["comment", "status"]
+assert shown["timeline"][1]["authorized"] is True and shown["timeline"][1]["merge_commit"] == "deadbeef"
 `;
 
   const pyUnit = spawnSync(

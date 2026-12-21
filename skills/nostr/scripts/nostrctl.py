@@ -15,7 +15,7 @@ Subcommands:
   nostrctl crawl ...                      kind-30617 crawl via nak + Python dedupe
   nostrctl verify-ids <file.jsonl>        NIP-01 SHA-256 canonical event-ID spot-check
   nostrctl blossom-upload <file> <url>    BUD-11 padded-base64 PUT /upload + GET hash verify
-  nostrctl git list|status|verify         reconcile NIP-34 proposals/issues, publish status, verify GRASP sync
+  nostrctl git list|show|pr|pr-update|issue|status|verify  NIP-34 triage, PR/issue publishing, and GRASP verification
 
 Design rules:
 - 100% Python stdlib + `nak` binary on PATH (zero third-party Python dependencies).
@@ -1843,17 +1843,21 @@ def cmd_reply(args):
         print(f"sent {result['mode']} reply id={result['id']} relays={','.join(relays)}")
 
 
-# ---------- NIP-34 git helpers (list, status, verify) ----------
+# ---------- NIP-34 git helpers (list, show, pr, pr-update, issue, status, verify) ----------
 
 
-def _is_hex64(value):
-    if not isinstance(value, str) or len(value) != 64:
+def _is_hex(value, min_len=8, max_len=64):
+    if not isinstance(value, str) or not (min_len <= len(value) <= max_len):
         return False
     try:
-        bytes.fromhex(value)
+        int(value, 16)
         return True
     except ValueError:
         return False
+
+
+def _is_hex64(value):
+    return _is_hex(value, 64, 64)
 
 
 def parse_repo_atag(atag):
@@ -1864,6 +1868,173 @@ def parse_repo_atag(atag):
     owner_hex = npub_to_hex(parts[1])
     repo_id = parts[2]
     return owner_hex, repo_id, f"30617:{owner_hex}:{repo_id}"
+
+
+def parse_repo_remote_url(url):
+    raw = (url or "").strip()
+    if not raw:
+        raise ValueError("empty git remote URL")
+    if raw.startswith("nostr://"):
+        rest = raw[len("nostr://") :].strip("/")
+        parts = [p for p in rest.split("/") if p]
+        if len(parts) < 2:
+            raise ValueError(f"cannot parse nostr:// remote URL: {url!r}")
+        owner_hex = npub_to_hex(parts[0])
+        repo_id = parts[-1]
+        if repo_id.endswith(".git"):
+            repo_id = repo_id[:-4]
+        if not repo_id:
+            raise ValueError(f"missing repo name in remote URL: {url!r}")
+        return owner_hex, repo_id, f"30617:{owner_hex}:{repo_id}"
+    parsed = urllib.parse.urlsplit(raw)
+    if parsed.scheme in ("http", "https") and parsed.netloc:
+        segs = [s for s in parsed.path.split("/") if s]
+        for idx, seg in enumerate(segs[:-1]):
+            if seg.lower().startswith("npub1"):
+                owner_hex = npub_to_hex(seg)
+                repo_id = segs[idx + 1]
+                if repo_id.endswith(".git"):
+                    repo_id = repo_id[:-4]
+                if repo_id:
+                    return owner_hex, repo_id, f"30617:{owner_hex}:{repo_id}"
+    raise ValueError(f"cannot extract NIP-34 repo coordinate from remote URL: {url!r}")
+
+
+def _git_run(git_args, cwd=None, timeout=45):
+    git_bin = shutil.which("git")
+    if not git_bin:
+        _err("git not found on PATH", code=2)
+    cmd = [git_bin] + list(git_args)
+    _debug("GIT " + " ".join(cmd))
+    try:
+        return subprocess.run(
+            cmd,
+            cwd=cwd,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+        )
+    except subprocess.TimeoutExpired:
+        return subprocess.CompletedProcess(cmd, 124, "", f"git timed out after {timeout}s")
+    except OSError as e:
+        _err(f"failed to run git: {e}", code=1)
+
+
+def _resolve_repo_coord(repo_arg, cwd=None):
+    if repo_arg:
+        return parse_repo_atag(repo_arg)
+    res = _git_run(["remote", "get-url", "origin"], cwd=cwd, timeout=15)
+    if res.returncode != 0 or not res.stdout.strip():
+        raise ValueError("pass --repo 30617:<owner>:<repo> or run inside a repo with a NIP-34 origin remote")
+    return parse_repo_remote_url(res.stdout.strip())
+
+
+def _read_body_arg(body, body_file):
+    if body is not None and body_file:
+        _err("pass either --body or --body-file, not both", code=2)
+    if body_file:
+        try:
+            with open(body_file, encoding="utf-8") as fh:
+                return fh.read()
+        except OSError as e:
+            _err(f"cannot read --body-file {body_file}: {e.strerror or e}", code=2)
+    return body or ""
+
+
+def _parse_clones(raw_list):
+    out = []
+    for item in raw_list or []:
+        for part in str(item).split(","):
+            url = part.strip()
+            if url and url not in out:
+                out.append(url)
+    return out
+
+
+def _resolve_local_git_pr_refs(cwd=None, branch=None, tip=None, merge_base=None):
+    if not branch:
+        br = _git_run(["rev-parse", "--abbrev-ref", "HEAD"], cwd=cwd, timeout=15)
+        if br.returncode == 0:
+            name = br.stdout.strip()
+            if name and name != "HEAD":
+                branch = name
+    if not tip:
+        ref = branch or "HEAD"
+        tp = _git_run(["rev-parse", ref], cwd=cwd, timeout=15)
+        if tp.returncode != 0 or not tp.stdout.strip():
+            raise ValueError(f"could not resolve git tip SHA (pass --tip): {tp.stderr.strip()}")
+        tip = tp.stdout.strip()
+    if not merge_base:
+        for base_ref in ("origin/HEAD", "origin/main", "origin/master", "main", "master"):
+            mb = _git_run(["merge-base", tip, base_ref], cwd=cwd, timeout=15)
+            if mb.returncode == 0 and mb.stdout.strip():
+                merge_base = mb.stdout.strip()
+                break
+    return branch, tip, merge_base
+
+
+def _publish_and_readback(unsigned, relays, sign_env, expected_kind, timeout=45, auth=True):
+    ev_cmd = ["event"]
+    if auth:
+        ev_cmd.append("--auth")
+    ev_cmd.extend(relays)
+    pub = run_nak(
+        ev_cmd,
+        stdin_text=json.dumps(unsigned, separators=(",", ":"), ensure_ascii=False) + "\n",
+        timeout=timeout,
+        env=sign_env,
+    )
+    if pub.returncode != 0:
+        _err(pub.stderr.strip() or f"failed to publish kind-{expected_kind} event", code=1)
+    published = parse_jsonl_events(pub.stdout)
+    if not published or published[0].get("kind") != expected_kind:
+        _err(f"nak event did not return a signed kind-{expected_kind} event", code=1)
+    ev = published[0]
+    ev_id = ev["id"]
+
+    readback = {}
+    missing_relays = []
+    for relay in relays:
+        rb = run_nak(["req", "-i", ev_id, relay], timeout=timeout, exit_on_timeout=False)
+        found = any(e.get("id") == ev_id for e in parse_jsonl_events(rb.stdout))
+        readback[relay] = found
+        if not found:
+            missing_relays.append(relay)
+    return ev, readback, missing_relays
+
+
+def _push_and_verify_grasp(tip, ref_name, clone_urls, cwd=None, timeout=60):
+    results = []
+    all_ok = bool(clone_urls)
+    for url in clone_urls:
+        push_res = _git_run(["push", url, f"{tip}:{ref_name}"], cwd=cwd, timeout=timeout)
+        if push_res.returncode != 0:
+            results.append({
+                "url": url,
+                "ref": ref_name,
+                "pushed": False,
+                "verified": False,
+                "error": push_res.stderr.strip() or f"git push exited {push_res.returncode}",
+            })
+            all_ok = False
+            continue
+        ls_res = _git_run(["ls-remote", url, ref_name], cwd=cwd, timeout=timeout)
+        refs = parse_git_ls_remote(ls_res.stdout) if ls_res.returncode == 0 else {}
+        actual = refs.get(ref_name)
+        verified = actual == tip
+        entry = {
+            "url": url,
+            "ref": ref_name,
+            "pushed": True,
+            "verified": verified,
+            "actual": actual,
+        }
+        if not verified:
+            entry["error"] = ls_res.stderr.strip() or f"expected {tip}, got {actual!r}"
+            all_ok = False
+        results.append(entry)
+    return results, all_ok
 
 
 def repo_viewer_urls(owner_hex, repo_id):
@@ -2043,6 +2214,210 @@ def reconcile_nip34_items(events, owner_hex, maintainers=None):
             roots[root_id]["status_updated_at"] = int(ev.get("created_at", 0))
 
     return sorted(roots.values(), key=lambda r: (-r["created_at"], r["id"]))
+
+
+def build_nip34_pr_event(
+    repo_atag,
+    subject,
+    body,
+    tip,
+    clones=None,
+    branch=None,
+    merge_base=None,
+    euc=None,
+):
+    owner_hex, _, canonical_atag = parse_repo_atag(repo_atag)
+    subj = (subject or "").strip()
+    if not subj:
+        raise ValueError("--subject cannot be empty")
+    tip_sha = (tip or "").strip().lower()
+    if not _is_hex(tip_sha, 7, 64):
+        raise ValueError(f"invalid tip commit SHA: {tip!r}")
+    tags = [
+        ["a", canonical_atag],
+        ["p", owner_hex],
+        ["subject", subj],
+        ["c", tip_sha],
+    ]
+    clean_clones = [c.strip() for c in (clones or []) if c and c.strip()]
+    if clean_clones:
+        tags.append(["clone"] + clean_clones)
+    if branch and branch.strip():
+        tags.append(["branch-name", branch.strip()])
+    if merge_base and merge_base.strip():
+        mb = merge_base.strip().lower()
+        if not _is_hex(mb, 7, 64):
+            raise ValueError(f"invalid merge-base SHA: {merge_base!r}")
+        tags.append(["merge-base", mb])
+    if euc and euc.strip():
+        tags.append(["r", euc.strip()])
+    return 1618, tags, body or ""
+
+
+def build_nip34_pr_update_event(
+    root_pr_id,
+    pr_author_hex,
+    repo_atag,
+    tip,
+    clones=None,
+    merge_base=None,
+    euc=None,
+):
+    rid = (root_pr_id or "").strip().lower()
+    if not _is_hex64(rid):
+        raise ValueError("root PR event ID must be 64-char hex")
+    author_hex = npub_to_hex(pr_author_hex)
+    owner_hex, _, canonical_atag = parse_repo_atag(repo_atag)
+    tip_sha = (tip or "").strip().lower()
+    if not _is_hex(tip_sha, 7, 64):
+        raise ValueError(f"invalid tip commit SHA: {tip!r}")
+    tags = [["a", canonical_atag]]
+    if euc and euc.strip():
+        tags.append(["r", euc.strip()])
+    tags.extend([
+        ["E", rid],
+        ["e", rid],
+        ["P", author_hex],
+        ["p", owner_hex],
+    ])
+    if author_hex != owner_hex:
+        tags.append(["p", author_hex])
+    tags.append(["c", tip_sha])
+    clean_clones = [c.strip() for c in (clones or []) if c and c.strip()]
+    if clean_clones:
+        tags.append(["clone"] + clean_clones)
+    if merge_base and merge_base.strip():
+        mb = merge_base.strip().lower()
+        if not _is_hex(mb, 7, 64):
+            raise ValueError(f"invalid merge-base SHA: {merge_base!r}")
+        tags.append(["merge-base", mb])
+    return 1619, tags, ""
+
+
+def build_nip34_issue_event(repo_atag, subject, body, labels=None):
+    owner_hex, _, canonical_atag = parse_repo_atag(repo_atag)
+    subj = (subject or "").strip()
+    if not subj:
+        raise ValueError("--subject cannot be empty")
+    tags = [
+        ["a", canonical_atag],
+        ["p", owner_hex],
+        ["subject", subj],
+    ]
+    seen_labels = set()
+    for raw in labels or []:
+        for part in str(raw).split(","):
+            lbl = part.strip()
+            if lbl and lbl not in seen_labels:
+                seen_labels.add(lbl)
+                tags.append(["t", lbl])
+    return 1621, tags, body or ""
+
+
+def resolve_nip34_prefix(id_or_prefix, events, kinds=(1617, 1618, 1621)):
+    raw = (id_or_prefix or "").strip().lower()
+    if not _is_hex(raw, 8, 64):
+        raise ValueError("event ID or prefix must be 8 to 64 hex characters")
+    by_id = {}
+    for ev in events or []:
+        if ev.get("kind") not in kinds:
+            continue
+        eid = (ev.get("id") or "").lower()
+        if _is_hex64(eid) and eid.startswith(raw):
+            by_id[eid] = ev
+    if not by_id:
+        raise ValueError(f"no matching NIP-34 event for {raw!r}")
+    if len(by_id) > 1:
+        sample = ", ".join(sorted(by_id)[:4])
+        raise ValueError(f"ambiguous prefix {raw!r} matches {len(by_id)} events: {sample}")
+    return next(iter(by_id.values()))
+
+
+def _event_refs_root(tags, root_id):
+    for t in tags or []:
+        if isinstance(t, list) and len(t) >= 2 and t[0] in ("E", "e"):
+            if (t[1] or "").lower() == root_id:
+                return True
+    return False
+
+
+def summarize_nip34_item(root_event, related_events, owner_hex, maintainers=None):
+    root_id = (root_event.get("id") or "").lower()
+    auth_maintainers = {owner_hex.lower()}
+    for m in maintainers or []:
+        if _is_hex64(m):
+            auth_maintainers.add(m.lower())
+
+    combined = [root_event] + list(related_events or [])
+    items = reconcile_nip34_items(combined, owner_hex, list(auth_maintainers))
+    item = next((i for i in items if i["id"] == root_id), None)
+    if not item:
+        raise ValueError(f"root event {root_id!r} is not a supported NIP-34 item (1617/1618/1621)")
+
+    seen = {}
+    for ev in related_events or []:
+        eid = (ev.get("id") or "").lower()
+        if _is_hex64(eid) and eid != root_id:
+            seen[eid] = ev
+
+    timeline = []
+    for eid, ev in seen.items():
+        kind = ev.get("kind")
+        tags = ev.get("tags", [])
+        actor = (ev.get("pubkey") or "").lower()
+        created_at = int(ev.get("created_at", 0))
+        if kind == 1619 and _event_refs_root(tags, root_id):
+            clones = []
+            for t in tags:
+                if isinstance(t, list) and len(t) >= 2 and t[0] == "clone":
+                    clones.extend(c for c in t[1:] if isinstance(c, str) and c.strip())
+            timeline.append({
+                "id": eid,
+                "kind": 1619,
+                "type": "pr-update",
+                "pubkey": actor,
+                "authorized": actor == item["pubkey"] or actor in auth_maintainers,
+                "created_at": created_at,
+                "tip": _first_tag_val(tags, "c"),
+                "merge_base": _first_tag_val(tags, "merge-base"),
+                "clones": clones,
+            })
+        elif kind in NIP34_KIND_TO_STATUS and _status_target_root(tags) == root_id:
+            timeline.append({
+                "id": eid,
+                "kind": kind,
+                "type": "status",
+                "status": NIP34_KIND_TO_STATUS[kind],
+                "pubkey": actor,
+                "authorized": actor == item["pubkey"] or actor in auth_maintainers,
+                "created_at": created_at,
+                "merge_commit": _first_tag_val(tags, "merge-commit"),
+                "content": ev.get("content", ""),
+            })
+        elif kind == 1111 and _event_refs_root(tags, root_id):
+            timeline.append({
+                "id": eid,
+                "kind": 1111,
+                "type": "comment",
+                "pubkey": actor,
+                "created_at": created_at,
+                "content": ev.get("content", ""),
+            })
+
+    timeline.sort(key=lambda e: (e["created_at"], e["id"]))
+    root_tags = root_event.get("tags", [])
+    root_clones = []
+    for t in root_tags:
+        if isinstance(t, list) and len(t) >= 2 and t[0] == "clone":
+            root_clones.extend(c for c in t[1:] if isinstance(c, str) and c.strip())
+    return {
+        "item": item,
+        "body": root_event.get("content", ""),
+        "branch": _first_tag_val(root_tags, "branch-name") or None,
+        "merge_base": _first_tag_val(root_tags, "merge-base") or None,
+        "clones": root_clones,
+        "timeline": timeline,
+    }
 
 
 def build_nip34_status_event(
@@ -2236,28 +2611,10 @@ def cmd_git_status(args):
 
     sign_env = load_signing_env(args.nsec_file)
     unsigned = {"kind": kind, "tags": tags, "content": content}
-    pub = run_nak(
-        ["event", "--auth"] + relays,
-        stdin_text=json.dumps(unsigned, separators=(",", ":"), ensure_ascii=False) + "\n",
-        timeout=args.timeout,
-        env=sign_env,
+    published_ev, readback, missing_relays = _publish_and_readback(
+        unsigned, relays, sign_env, expected_kind=kind, timeout=args.timeout, auth=True
     )
-    if pub.returncode != 0:
-        _err(pub.stderr.strip() or f"failed to publish kind-{kind} status event", code=1)
-    published = parse_jsonl_events(pub.stdout)
-    if not published or published[0].get("kind") != kind:
-        _err(f"nak event did not return a signed kind-{kind} event", code=1)
-    ev_id = published[0]["id"]
-
-    # Mandatory per-relay readback verification
-    readback = {}
-    missing_relays = []
-    for relay in relays:
-        rb = run_nak(["req", "-i", ev_id, relay], timeout=args.timeout, exit_on_timeout=False)
-        found = any(e.get("id") == ev_id for e in parse_jsonl_events(rb.stdout))
-        readback[relay] = found
-        if not found:
-            missing_relays.append(relay)
+    ev_id = published_ev["id"]
 
     result = {
         "id": ev_id,
@@ -2273,6 +2630,384 @@ def cmd_git_status(args):
         print(f"published kind {kind} ({args.status}) id={ev_id} verified={len(relays) - len(missing_relays)}/{len(relays)} relays")
     if missing_relays:
         _err(f"readback failed on relays: {', '.join(missing_relays)}", code=1)
+
+
+def cmd_git_pr(args):
+    try:
+        owner_hex, repo_id, canonical_atag = _resolve_repo_coord(args.repo, cwd=args.cwd)
+    except ValueError as e:
+        _err(str(e), code=2)
+
+    body = _read_body_arg(args.body, args.body_file)
+    relays = parse_relays(args.relay)
+    clones = _parse_clones(args.clone)
+    euc = ""
+    if not args.dry_run:
+        seed_relays = relays or list(DEFAULT_GRASP_RELAYS)
+        repo_ev = _fetch_latest_repo_event(30617, owner_hex, repo_id, seed_relays, timeout=args.timeout)
+        meta = extract_repo_meta(repo_ev) if repo_ev else {"relays": [], "clones": [], "euc": ""}
+        if not relays:
+            relays = meta["relays"] or list(DEFAULT_GRASP_RELAYS)
+        if not clones:
+            clones = [c for c in meta["clones"] if c.startswith(("https://", "http://"))]
+        euc = meta.get("euc", "")
+    elif not relays:
+        relays = list(DEFAULT_GRASP_RELAYS)
+
+    try:
+        branch, tip, merge_base = _resolve_local_git_pr_refs(
+            cwd=args.cwd, branch=args.branch, tip=args.tip, merge_base=args.merge_base
+        )
+        kind, tags, content = build_nip34_pr_event(
+            canonical_atag,
+            args.subject,
+            body,
+            tip,
+            clones=clones,
+            branch=branch,
+            merge_base=merge_base,
+            euc=euc or None,
+        )
+    except ValueError as e:
+        _err(str(e), code=2)
+
+    if not args.no_push and not clones and not args.dry_run:
+        _err("no GRASP clone URLs found (pass --clone <url> or --no-push)", code=2)
+
+    if args.dry_run:
+        plan = {
+            "dry_run": True,
+            "kind": kind,
+            "repo": canonical_atag,
+            "tags": tags,
+            "content": content,
+            "relays": relays,
+            "clones": [] if args.no_push else clones,
+            "push_ref_template": "refs/nostr/<pr-event-id>",
+        }
+        print(
+            json.dumps(plan, indent=1)
+            if args.json
+            else f"[dry-run] would publish kind 1618 PR ({args.subject}) tip={tip[:12]} to {', '.join(relays)}"
+        )
+        return
+
+    sign_env = load_signing_env(args.nsec_file)
+    unsigned = {"kind": kind, "tags": tags, "content": content}
+    published_ev, readback, missing_relays = _publish_and_readback(
+        unsigned, relays, sign_env, expected_kind=1618, timeout=args.timeout, auth=args.auth
+    )
+    pr_id = published_ev["id"]
+    ref_name = f"refs/nostr/{pr_id}"
+
+    push_results = []
+    push_ok = True
+    if not args.no_push:
+        push_results, push_ok = _push_and_verify_grasp(
+            tip, ref_name, clones, cwd=args.cwd, timeout=args.timeout
+        )
+
+    ok = (not missing_relays) and push_ok
+    result = {
+        "id": pr_id,
+        "kind": 1618,
+        "repo": canonical_atag,
+        "tip": tip,
+        "ref": ref_name,
+        "readback": readback,
+        "push": push_results,
+        "ok": ok,
+    }
+    if args.json:
+        print(json.dumps(result, indent=1))
+    else:
+        print(
+            f"published kind 1618 PR id={pr_id} tip={tip[:12]} "
+            f"relays={len(relays) - len(missing_relays)}/{len(relays)} "
+            f"pushed={sum(1 for r in push_results if r['verified'])}/{len(push_results)}"
+        )
+    if not ok:
+        problems = []
+        if missing_relays:
+            problems.append(f"readback failed on {', '.join(missing_relays)}")
+        if not push_ok:
+            failed_urls = [r["url"] for r in push_results if not r["verified"]]
+            problems.append(f"push/ls-remote failed on {', '.join(failed_urls)}")
+        _err("; ".join(problems), code=1)
+
+
+def cmd_git_pr_update(args):
+    try:
+        owner_hex, repo_id, canonical_atag = _resolve_repo_coord(args.repo, cwd=args.cwd)
+    except ValueError as e:
+        _err(str(e), code=2)
+
+    relays = parse_relays(args.relay)
+    clones = _parse_clones(args.clone)
+    euc = ""
+    root_pr_id = args.pr_id.strip().lower()
+    pr_author_hex = None
+
+    if args.dry_run and _is_hex64(root_pr_id):
+        if not relays:
+            relays = list(DEFAULT_GRASP_RELAYS)
+        if args.pr_author:
+            pr_author_hex = _parse_pubkey_arg(args.pr_author, "--pr-author")
+        else:
+            pr_author_hex = owner_hex
+    else:
+        seed_relays = relays or list(DEFAULT_GRASP_RELAYS)
+        repo_ev = _fetch_latest_repo_event(30617, owner_hex, repo_id, seed_relays, timeout=args.timeout)
+        meta = extract_repo_meta(repo_ev) if repo_ev else {"relays": [], "clones": [], "euc": ""}
+        if not relays:
+            relays = meta["relays"] or list(DEFAULT_GRASP_RELAYS)
+        if not clones:
+            clones = [c for c in meta["clones"] if c.startswith(("https://", "http://"))]
+        euc = meta.get("euc", "")
+
+        root_ev = None
+        if _is_hex64(root_pr_id):
+            res = run_nak(["req", "-i", root_pr_id] + relays, timeout=args.timeout, exit_on_timeout=False)
+            matches = [e for e in parse_jsonl_events(res.stdout) if e.get("kind") == 1618]
+            if matches:
+                root_ev = matches[0]
+        if not root_ev:
+            res = run_nak(
+                ["req", "-k", "1618", "-t", f"a={canonical_atag}", "-l", "200"] + relays,
+                timeout=args.timeout,
+                exit_on_timeout=False,
+            )
+            try:
+                root_ev = resolve_nip34_prefix(root_pr_id, parse_jsonl_events(res.stdout), kinds=(1618,))
+            except ValueError as e:
+                _err(str(e), code=2)
+        root_pr_id = root_ev["id"].lower()
+        pr_author_hex = (root_ev.get("pubkey") or "").lower()
+
+    try:
+        _, tip, merge_base = _resolve_local_git_pr_refs(
+            cwd=args.cwd, branch=None, tip=args.tip, merge_base=args.merge_base
+        )
+        kind, tags, content = build_nip34_pr_update_event(
+            root_pr_id,
+            pr_author_hex,
+            canonical_atag,
+            tip,
+            clones=clones,
+            merge_base=merge_base,
+            euc=euc or None,
+        )
+    except ValueError as e:
+        _err(str(e), code=2)
+
+    if not args.no_push and not clones and not args.dry_run:
+        _err("no GRASP clone URLs found (pass --clone <url> or --no-push)", code=2)
+
+    if args.dry_run:
+        plan = {
+            "dry_run": True,
+            "kind": kind,
+            "repo": canonical_atag,
+            "root_pr_id": root_pr_id,
+            "tags": tags,
+            "content": content,
+            "relays": relays,
+            "clones": [] if args.no_push else clones,
+            "push_ref_template": "refs/nostr/<update-event-id>",
+        }
+        print(
+            json.dumps(plan, indent=1)
+            if args.json
+            else f"[dry-run] would publish kind 1619 update for PR {root_pr_id[:12]} tip={tip[:12]} to {', '.join(relays)}"
+        )
+        return
+
+    sign_env = load_signing_env(args.nsec_file)
+    unsigned = {"kind": kind, "tags": tags, "content": content}
+    published_ev, readback, missing_relays = _publish_and_readback(
+        unsigned, relays, sign_env, expected_kind=1619, timeout=args.timeout, auth=args.auth
+    )
+    update_id = published_ev["id"]
+    ref_name = f"refs/nostr/{update_id}"
+
+    push_results = []
+    push_ok = True
+    if not args.no_push:
+        push_results, push_ok = _push_and_verify_grasp(
+            tip, ref_name, clones, cwd=args.cwd, timeout=args.timeout
+        )
+
+    ok = (not missing_relays) and push_ok
+    result = {
+        "id": update_id,
+        "kind": 1619,
+        "root_pr_id": root_pr_id,
+        "repo": canonical_atag,
+        "tip": tip,
+        "ref": ref_name,
+        "readback": readback,
+        "push": push_results,
+        "ok": ok,
+    }
+    if args.json:
+        print(json.dumps(result, indent=1))
+    else:
+        print(
+            f"published kind 1619 update id={update_id} for PR {root_pr_id[:12]} tip={tip[:12]} "
+            f"relays={len(relays) - len(missing_relays)}/{len(relays)} "
+            f"pushed={sum(1 for r in push_results if r['verified'])}/{len(push_results)}"
+        )
+    if not ok:
+        problems = []
+        if missing_relays:
+            problems.append(f"readback failed on {', '.join(missing_relays)}")
+        if not push_ok:
+            failed_urls = [r["url"] for r in push_results if not r["verified"]]
+            problems.append(f"push/ls-remote failed on {', '.join(failed_urls)}")
+        _err("; ".join(problems), code=1)
+
+
+def cmd_git_issue(args):
+    try:
+        owner_hex, repo_id, canonical_atag = _resolve_repo_coord(args.repo, cwd=args.cwd)
+    except ValueError as e:
+        _err(str(e), code=2)
+
+    body = _read_body_arg(args.body, args.body_file)
+    try:
+        kind, tags, content = build_nip34_issue_event(
+            canonical_atag, args.subject, body, labels=args.label
+        )
+    except ValueError as e:
+        _err(str(e), code=2)
+
+    relays = parse_relays(args.relay)
+    if not relays:
+        if args.dry_run:
+            relays = list(DEFAULT_GRASP_RELAYS)
+        else:
+            repo_ev = _fetch_latest_repo_event(30617, owner_hex, repo_id, DEFAULT_GRASP_RELAYS, timeout=args.timeout)
+            relays = (extract_repo_meta(repo_ev)["relays"] if repo_ev else []) or list(DEFAULT_GRASP_RELAYS)
+
+    if args.dry_run:
+        plan = {
+            "dry_run": True,
+            "kind": kind,
+            "repo": canonical_atag,
+            "tags": tags,
+            "content": content,
+            "relays": relays,
+        }
+        print(
+            json.dumps(plan, indent=1)
+            if args.json
+            else f"[dry-run] would publish kind 1621 issue ({args.subject}) to {', '.join(relays)}"
+        )
+        return
+
+    sign_env = load_signing_env(args.nsec_file)
+    unsigned = {"kind": kind, "tags": tags, "content": content}
+    published_ev, readback, missing_relays = _publish_and_readback(
+        unsigned, relays, sign_env, expected_kind=1621, timeout=args.timeout, auth=args.auth
+    )
+    ev_id = published_ev["id"]
+    result = {
+        "id": ev_id,
+        "kind": 1621,
+        "repo": canonical_atag,
+        "subject": args.subject.strip(),
+        "readback": readback,
+        "ok": not missing_relays,
+    }
+    if args.json:
+        print(json.dumps(result, indent=1))
+    else:
+        print(f"published kind 1621 issue id={ev_id} verified={len(relays) - len(missing_relays)}/{len(relays)} relays")
+    if missing_relays:
+        _err(f"readback failed on relays: {', '.join(missing_relays)}", code=1)
+
+
+def cmd_git_show(args):
+    try:
+        owner_hex, repo_id, canonical_atag = _resolve_repo_coord(args.repo, cwd=args.cwd)
+    except ValueError as e:
+        _err(str(e), code=2)
+
+    relays = parse_relays(args.relay)
+    seed_relays = relays or list(DEFAULT_GRASP_RELAYS)
+    repo_ev = _fetch_latest_repo_event(30617, owner_hex, repo_id, seed_relays, timeout=args.timeout)
+    meta = extract_repo_meta(repo_ev) if repo_ev else {"relays": [], "maintainers": [owner_hex]}
+    if not relays:
+        relays = meta["relays"] or list(DEFAULT_GRASP_RELAYS)
+
+    query_id = args.id.strip().lower()
+    root_ev = None
+    if _is_hex64(query_id):
+        res = run_nak(["req", "-i", query_id] + relays, timeout=args.timeout, exit_on_timeout=False)
+        matches = [e for e in parse_jsonl_events(res.stdout) if e.get("kind") in (1617, 1618, 1621)]
+        if matches:
+            root_ev = matches[0]
+    if not root_ev:
+        res = run_nak(
+            ["req", "-k", "1617", "-k", "1618", "-k", "1621", "-t", f"a={canonical_atag}", "-l", "500"]
+            + relays,
+            timeout=args.timeout,
+            exit_on_timeout=False,
+        )
+        try:
+            root_ev = resolve_nip34_prefix(query_id, parse_jsonl_events(res.stdout))
+        except ValueError as e:
+            _err(str(e), code=2)
+
+    root_id = root_ev["id"].lower()
+    related = []
+    for req_args in (
+        ["req", "-k", "1619", "-k", "1630", "-k", "1631", "-k", "1632", "-k", "1633", "-k", "1111", "-e", root_id, "-l", "200"] + relays,
+        ["req", "-k", "1619", "-k", "1111", "-t", f"E={root_id}", "-l", "200"] + relays,
+    ):
+        r = run_nak(req_args, timeout=args.timeout, exit_on_timeout=False)
+        related.extend(parse_jsonl_events(r.stdout))
+
+    summary = summarize_nip34_item(root_ev, related, owner_hex, meta["maintainers"])
+    summary["repo"] = canonical_atag
+    summary["relays"] = relays
+
+    if args.json:
+        print(json.dumps(summary, indent=1))
+        return
+
+    item = summary["item"]
+    author_npub = hex_to_npub(item["pubkey"]) if _is_hex64(item["pubkey"]) else item["pubkey"]
+    print(f"[{item['status']}] {item['type']} {item['id']}")
+    print(f"Subject: {item['subject']}")
+    print(f"Author:  {author_npub}")
+    if item.get("labels"):
+        print(f"Labels:  {', '.join(item['labels'])}")
+    if summary.get("branch"):
+        print(f"Branch:  {summary['branch']}")
+    if item.get("latest_tip"):
+        print(f"Tip:     {item['latest_tip']}")
+    if summary.get("merge_base"):
+        print(f"Base:    {summary['merge_base']}")
+    if summary.get("body"):
+        print("")
+        print(summary["body"].rstrip())
+    if summary["timeline"]:
+        print("")
+        print(f"Timeline ({len(summary['timeline'])}):")
+        for entry in summary["timeline"]:
+            who = entry["pubkey"][:12]
+            if entry["type"] == "status":
+                auth_tag = "" if entry["authorized"] else " [unauth]"
+                detail = f" ({entry['merge_commit'][:12]})" if entry.get("merge_commit") else ""
+                note = f" — {entry['content'].splitlines()[0][:80]}" if entry.get("content") else ""
+                print(f"  status:{entry['status']}{auth_tag}{detail} by {who} at {entry['created_at']}{note}")
+            elif entry["type"] == "pr-update":
+                print(f"  pr-update tip={entry['tip'][:12]} by {who} at {entry['created_at']}")
+            else:
+                snippet = (entry.get("content") or "").strip().splitlines()
+                first = snippet[0][:80] if snippet else ""
+                print(f"  comment by {who} at {entry['created_at']}: {first}")
 
 
 def cmd_git_verify(args):
@@ -2451,8 +3186,47 @@ BLOSSOM_UPLOAD_EXAMPLES = """Examples:
 
 GIT_EXAMPLES = """Examples:
   nostrctl git list 30617:<owner-hex>:<repo> --state open
+  nostrctl git show 6bef1ad7 --repo 30617:<owner-hex>:<repo>
+  nostrctl git pr --repo 30617:<owner-hex>:<repo> --subject "fix: parser" --dry-run --json
+  nostrctl git pr-update 6bef1ad7 --repo 30617:<owner-hex>:<repo> --dry-run --json
+  nostrctl git issue --repo 30617:<owner-hex>:<repo> --subject "Bug" -t bug --dry-run --json
   nostrctl git status <root-id> --repo 30617:<owner-hex>:<repo> --status applied --merge-commit <sha> --dry-run
   nostrctl git verify 30617:<owner-hex>:<repo> --json
+"""
+
+GIT_LIST_EXAMPLES = """Examples:
+  nostrctl git list 30617:<owner-hex>:<repo> --state open
+  nostrctl git list 30617:<owner-npub>:<repo> --type proposals --json
+"""
+
+GIT_SHOW_EXAMPLES = """Examples:
+  nostrctl git show 6bef1ad7 --repo 30617:<owner-hex>:<repo>
+  nostrctl git show <64-char-event-id> --repo 30617:<owner-hex>:<repo> --json
+"""
+
+GIT_PR_EXAMPLES = """Examples:
+  nostrctl git pr --repo 30617:<owner-hex>:<repo> --subject "feat: add parser" --body-file pr.md --dry-run --json
+  nostrctl git pr --subject "fix: edge case" --clone https://relay.ngit.dev/<npub>/<repo>.git
+"""
+
+GIT_PR_UPDATE_EXAMPLES = """Examples:
+  nostrctl git pr-update 6bef1ad7 --repo 30617:<owner-hex>:<repo> --dry-run --json
+  nostrctl git pr-update <pr-event-id> --clone https://relay.ngit.dev/<npub>/<repo>.git
+"""
+
+GIT_ISSUE_EXAMPLES = """Examples:
+  nostrctl git issue --repo 30617:<owner-hex>:<repo> --subject "Crash on empty input" -t bug --dry-run --json
+  nostrctl git issue --subject "Docs update" --body-file issue.md -t docs
+"""
+
+GIT_STATUS_EXAMPLES = """Examples:
+  nostrctl git status <root-id> --repo 30617:<owner-hex>:<repo> --status applied --merge-commit <sha> --dry-run
+  nostrctl git status <root-id> --repo 30617:<owner-hex>:<repo> --status closed -c "Superseded."
+"""
+
+GIT_VERIFY_EXAMPLES = """Examples:
+  nostrctl git verify 30617:<owner-hex>:<repo>
+  nostrctl git verify 30617:<owner-npub>:<repo> --json
 """
 
 
@@ -2623,7 +3397,13 @@ def main(argv=None):
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     p.add_argument("ids", nargs="+", help="64-char hex event ID(s)")
-    p.add_argument("--relays", action="append", required=True, help="relay URL(s)")
+    p.add_argument(
+        "--relays",
+        nargs="+",
+        action="extend",
+        required=True,
+        help="relay URL(s) (space-, comma-separated, or repeatable)",
+    )
     p.add_argument("--timeout", type=int, default=45)
     p.add_argument("--json", action="store_true")
     _add_debug_flag(p)
@@ -2778,7 +3558,12 @@ def main(argv=None):
     _add_debug_flag(git_p)
     git_sub = git_p.add_subparsers(dest="git_cmd", required=True)
 
-    p = git_sub.add_parser("list", help="list and reconcile NIP-34 patches, PRs, and issues")
+    p = git_sub.add_parser(
+        "list",
+        help="list and reconcile NIP-34 patches, PRs, and issues",
+        epilog=GIT_LIST_EXAMPLES,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
     p.add_argument("repo", help="repo coordinate 30617:<owner-hex-or-npub>:<repo>")
     p.add_argument("--relay", action="append", help="relay URL(s) (defaults to repo kind-30617 relays)")
     p.add_argument("--type", choices=["all", "proposals", "issues"], default="all")
@@ -2789,7 +3574,96 @@ def main(argv=None):
     _add_debug_flag(p)
     p.set_defaults(func=cmd_git_list)
 
-    p = git_sub.add_parser("status", help="publish NIP-34 status event (1630-1633) with multi-relay readback")
+    p = git_sub.add_parser(
+        "show",
+        help="inspect a single NIP-34 issue, patch, or PR by full ID or 8+ char prefix",
+        epilog=GIT_SHOW_EXAMPLES,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    p.add_argument("id", help="64-char hex event ID or 8+ char hex prefix")
+    p.add_argument("--repo", help="repo coordinate 30617:<owner-hex-or-npub>:<repo> (default: detect from origin)")
+    p.add_argument("--cwd", help="local git working directory for origin auto-detection")
+    p.add_argument("--relay", action="append", help="relay URL(s) (defaults to repo kind-30617 relays)")
+    p.add_argument("--timeout", type=int, default=45)
+    p.add_argument("--json", action="store_true")
+    _add_debug_flag(p)
+    p.set_defaults(func=cmd_git_show)
+
+    p = git_sub.add_parser(
+        "pr",
+        help="publish a NIP-34 branch PR (kind 1618), push refs/nostr/<id>, and verify",
+        epilog=GIT_PR_EXAMPLES,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    p.add_argument("--repo", help="repo coordinate 30617:<owner-hex-or-npub>:<repo> (default: detect from origin)")
+    p.add_argument("--cwd", help="local git working directory (default: current directory)")
+    p.add_argument("--subject", required=True, help="PR title/subject")
+    p.add_argument("--body", help="PR description text")
+    p.add_argument("--body-file", help="read PR description from file")
+    p.add_argument("--branch", help="branch name (default: current git branch)")
+    p.add_argument("--tip", help="tip commit SHA (default: HEAD)")
+    p.add_argument("--merge-base", help="merge-base commit SHA (default: auto-detect against origin)")
+    p.add_argument("--clone", action="append", help="GRASP clone URL(s) to target (default: repo kind-30617 clones)")
+    p.add_argument("--relay", action="append", help="target relay URL(s) (default: repo kind-30617 relays)")
+    p.add_argument("--auth", action=argparse.BooleanOptionalAction, default=True, help="enable/disable NIP-42 AUTH on publish (default: enabled)")
+    p.add_argument("--no-push", action="store_true", help="publish kind 1618 without pushing refs/nostr/<id>")
+    p.add_argument("--nsec-file", help="path to 0600 key file for signing")
+    p.add_argument("--timeout", type=int, default=60)
+    p.add_argument("--dry-run", action="store_true")
+    p.add_argument("--json", action="store_true")
+    _add_debug_flag(p)
+    p.set_defaults(func=cmd_git_pr)
+
+    p = git_sub.add_parser(
+        "pr-update",
+        help="publish a NIP-34 PR update (kind 1619), push refs/nostr/<id>, and verify",
+        epilog=GIT_PR_UPDATE_EXAMPLES,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    p.add_argument("pr_id", help="root kind-1618 PR event ID or 8+ char hex prefix")
+    p.add_argument("--repo", help="repo coordinate 30617:<owner-hex-or-npub>:<repo> (default: detect from origin)")
+    p.add_argument("--cwd", help="local git working directory (default: current directory)")
+    p.add_argument("--tip", help="updated tip commit SHA (default: HEAD)")
+    p.add_argument("--merge-base", help="merge-base commit SHA (default: auto-detect against origin)")
+    p.add_argument("--pr-author", help="PR author npub/hex (optional; used for offline --dry-run)")
+    p.add_argument("--clone", action="append", help="GRASP clone URL(s) to target (default: repo kind-30617 clones)")
+    p.add_argument("--relay", action="append", help="target relay URL(s) (default: repo kind-30617 relays)")
+    p.add_argument("--auth", action=argparse.BooleanOptionalAction, default=True, help="enable/disable NIP-42 AUTH on publish (default: enabled)")
+    p.add_argument("--no-push", action="store_true", help="publish kind 1619 without pushing refs/nostr/<id>")
+    p.add_argument("--nsec-file", help="path to 0600 key file for signing")
+    p.add_argument("--timeout", type=int, default=60)
+    p.add_argument("--dry-run", action="store_true")
+    p.add_argument("--json", action="store_true")
+    _add_debug_flag(p)
+    p.set_defaults(func=cmd_git_pr_update)
+
+    p = git_sub.add_parser(
+        "issue",
+        help="publish a NIP-34 issue (kind 1621) with multi-relay readback",
+        epilog=GIT_ISSUE_EXAMPLES,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    p.add_argument("--repo", help="repo coordinate 30617:<owner-hex-or-npub>:<repo> (default: detect from origin)")
+    p.add_argument("--cwd", help="local git working directory for origin auto-detection")
+    p.add_argument("--subject", required=True, help="issue title/subject")
+    p.add_argument("--body", help="issue markdown body")
+    p.add_argument("--body-file", help="read issue body from file")
+    p.add_argument("-t", "--label", action="append", help="label tag (repeatable or comma-separated)")
+    p.add_argument("--relay", action="append", help="target relay URL(s) (default: repo kind-30617 relays)")
+    p.add_argument("--auth", action=argparse.BooleanOptionalAction, default=True, help="enable/disable NIP-42 AUTH on publish (default: enabled)")
+    p.add_argument("--nsec-file", help="path to 0600 key file for signing")
+    p.add_argument("--timeout", type=int, default=45)
+    p.add_argument("--dry-run", action="store_true")
+    p.add_argument("--json", action="store_true")
+    _add_debug_flag(p)
+    p.set_defaults(func=cmd_git_issue)
+
+    p = git_sub.add_parser(
+        "status",
+        help="publish NIP-34 status event (1630-1633) with multi-relay readback",
+        epilog=GIT_STATUS_EXAMPLES,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
     p.add_argument("root_id", help="64-char hex root event ID of the patch, PR, or issue")
     p.add_argument("--repo", required=True, help="repo coordinate 30617:<owner-hex-or-npub>:<repo>")
     p.add_argument("--status", choices=["open", "applied", "closed", "draft"], required=True)
@@ -2805,7 +3679,12 @@ def main(argv=None):
     _add_debug_flag(p)
     p.set_defaults(func=cmd_git_status)
 
-    p = git_sub.add_parser("verify", help="verify kind-30618 refs match git ls-remote across GRASP servers")
+    p = git_sub.add_parser(
+        "verify",
+        help="verify kind-30618 refs match git ls-remote across GRASP servers",
+        epilog=GIT_VERIFY_EXAMPLES,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
     p.add_argument("repo", help="repo coordinate 30617:<owner-hex-or-npub>:<repo>")
     p.add_argument("--relay", action="append", help="relay URL(s) to query kind-30617/30618")
     p.add_argument("--timeout", type=int, default=45)
