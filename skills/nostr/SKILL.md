@@ -4,10 +4,8 @@ version: 1.0.0
 description: Core Nostr protocol workflow for users and developers — NIP lookup, event kinds, relays, keys, encryption, zaps/NWC, Blossom, Go migration, and nak/nostrctl CLI recipes. For NIP-34 git forges, UI security, NIP-17 DMs, or repo scouting, use nostr-git, nostr-security, nostr-dms, or ngitscout.
 author: sudocarlos
 license: MIT
-metadata:
-  hermes:
-    tags: [nostr, nips, relays, keys, protocol, encryption, zaps, blossom, nak]
-    related_skills: [nostr-git, nostr-security, nostr-dms, ngitscout]
+tags: "nostr, nips, relays, keys, protocol, encryption, zaps, blossom, nak"
+related_skills: "nostr-git, nostr-security, nostr-dms, ngitscout"
 ---
 
 # Nostr Protocol & Developer Workflow

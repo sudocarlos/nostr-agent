@@ -9,7 +9,7 @@
 ## Repository Layout
 
 - `rules/AGENTS.md` — harness-neutral Nostr user & developer rules (must not mention harness names).
-- `harnesses/<harness>/AGENTS.md` — thin harness-specific notes for Antigravity, Claude Code, Codex, and OpenCode.
+- Each harness's `AGENTS.md` under `harnesses/` — thin harness-specific notes for Antigravity, Claude Code, Codex, and OpenCode.
 - `skills/<name>/` — self-contained skills (`SKILL.md`, optional `references/`, `scripts/`, `data/`).
 - `tests/verify.mjs` — manifest version-sync, SessionStart hook checks, OpenCode V1/V2 tests, hygiene checks, and offline Python unit tests.
 
@@ -21,7 +21,7 @@
 | Claude Code | `.claude-plugin/plugin.json` | `hooks/claude-code-hooks.json` (`rules` + `harnesses/claude-code`) | `skills/` | [Tools Reference](https://code.claude.com/docs/en/tools-reference) |
 | Codex | `.codex-plugin/plugin.json` | `hooks/codex-hooks.json` (`rules` + `harnesses/codex`) | `skills/` | [Config Reference](https://learn.chatgpt.com/docs/config-file/config-reference), [Subagents](https://learn.chatgpt.com/codex/agent-configuration/subagents) (+ live tool list; no single tool table) |
 | OpenCode | `package.json` + `index.js` | `.opencode/plugins/nostr-agent.js` (top-level sessions only, marker `# Nostr Agent Rules`) | `skills/` | [Tools](https://opencode.ai/docs/tools/) |
-| Hermes Agent | `plugin.json` (Portable Agent Plugins v1) | N/A (skill frontmatter + `SKILL.md`) | `skills/` (via `hermes skills tap` or `hermes plugins install`) | [Plugins](https://hermes-agent.nousresearch.com/docs/developer-guide/plugins), [Creating Skills](https://hermes-agent.nousresearch.com/docs/developer-guide/creating-skills) |
+| Hermes Agent | `plugin.json` (Portable Agent Plugins v1) | N/A (skill frontmatter + `SKILL.md`) | `skills/` (via `hermes plugins install`) | [Plugins](https://hermes-agent.nousresearch.com/docs/developer-guide/plugins), [Creating Skills](https://hermes-agent.nousresearch.com/docs/developer-guide/creating-skills) |
 
 ## Coding & Hygiene Rules
 
@@ -30,4 +30,4 @@
 - **Portable paths & shell hygiene:** No personal hostnames, home paths (`/Users/`, `/root/`, `~/`), or shell heredocs/command substitutions (`<<`, `$(`) in skill code blocks.
 - **Verification gate:** Every commit must pass `node --test tests/verify.mjs`.
 - **Version bumps:** Keep `version` identical across all 6 manifests (`plugin.json`, `.antigravity-plugin/plugin.json`, `.claude-plugin/plugin.json`, `.claude-plugin/marketplace.json`, `.codex-plugin/plugin.json`, `package.json`).
-- **Dual plugin manifest note:** Root `plugin.json` targets Hermes Portable Agent Plugins v1 (`tags`, `license`), while `.antigravity-plugin/plugin.json` holds Antigravity UI fields (`displayName`, `suggestedPrompts`). Keep `name`, `version`, and `description` identical in both.
+- **Dual plugin manifest note:** Root `plugin.json` targets Hermes Portable Agent Plugins v1 (`$schema`, `author` object, `keywords`, `license`), while `.antigravity-plugin/plugin.json` holds Antigravity UI fields (`displayName`, `suggestedPrompts`). Keep `name`, `version`, and `description` identical in both.

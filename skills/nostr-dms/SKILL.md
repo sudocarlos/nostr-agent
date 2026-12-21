@@ -4,10 +4,8 @@ version: 1.0.0
 description: Protocol-level Nostr direct messages (NIP-17 gift wraps, NIP-44 encryption, kind-10050 DM relay lists) and NIP-05 identity verification. Use when sending, receiving, debugging, or implementing Nostr DMs or NIP-05 lookups.
 author: sudocarlos
 license: MIT
-metadata:
-  hermes:
-    tags: [nostr, dms, nip17, nip44, nip59, nip05, privacy]
-    related_skills: [nostr, nostr-security]
+tags: "nostr, dms, nip17, nip44, nip59, nip05, privacy"
+related_skills: "nostr, nostr-security"
 ---
 
 # Nostr Direct Messages (NIP-17 / NIP-44 / NIP-05)

@@ -42,17 +42,13 @@ Register this directory via `.agents/plugins/marketplace.json` / `.codex-plugin/
 See [.opencode/INSTALL.md](.opencode/INSTALL.md). Point OpenCode at this repo directory (`index.js` for V2 or `.opencode/plugins/nostr-agent.js` for V1). Uses `# Nostr Agent Rules` as its idempotent marker.
 
 ### Hermes Agent
-Two supported paths:
-1. **Skills tap (recommended for auto-discovery in `~/.hermes/skills/`):**
-   ```bash
-   hermes skills tap add sudocarlos/nostr-agent
-   ```
-2. **Portable Agent Plugins v1 (`plugin.json` + `skills/`):**
-   ```bash
-   hermes plugins install sudocarlos/nostr-agent
-   hermes plugins enable nostr-agent
-   ```
-   *(Plugin-shipped skills load explicitly via `skill_view("nostr-agent:<skill>")`.)*
+Install as a Portable Agent Plugins v1 package (`plugin.json` + `skills/`):
+```bash
+hermes plugins install sudocarlos/nostr-agent --enable
+```
+Plugin-shipped skills are namespaced and load explicitly via `skill_view("nostr-agent:<skill>")`.
+
+`hermes skills tap add sudocarlos/nostr-agent` only registers this repo as a search source for `hermes skills search`; it does not install any skills.
 
 ## Verification
 

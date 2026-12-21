@@ -1,8 +1,12 @@
 {
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "nostr-agent",
   "version": "0.4.0",
-  "author": "sudocarlos",
+  "author": {
+    "name": "sudocarlos",
+    "url": "https://github.com/sudocarlos"
+  },
   "description": "Multi-harness Nostr knowledge pack: rules, protocol/git/security/DM skills, ngitscout, and nostrctl CLI.",
   "license": "MIT",
-  "tags": ["nostr", "nip34", "grasp", "ngit", "nak", "security", "blossom", "nip17"]
+  "keywords": ["nostr", "nip34", "grasp", "ngit", "nak", "security", "blossom", "nip17"]
 }

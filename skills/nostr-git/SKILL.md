@@ -4,10 +4,8 @@ version: 1.0.0
 description: Publish code, manage NIP-34 issues/PRs, clone/evaluate repos on Nostr git forges (NIP-34 GRASP / ngit / gitworkshop.dev, and legacy htree), or build a NIP-34 browser UI. Do not use for general Nostr protocol work or open-source scouting — use nostr or ngitscout.
 author: sudocarlos
 license: MIT
-metadata:
-  hermes:
-    tags: [nostr, git, nip34, grasp, ngit, forge, pr]
-    related_skills: [nostr, nostr-security, ngitscout]
+tags: "nostr, git, nip34, grasp, ngit, forge, pr"
+related_skills: "nostr, nostr-security, ngitscout"
 ---
 
 # Nostr Git (NIP-34 GRASP / ngit, and legacy htree)

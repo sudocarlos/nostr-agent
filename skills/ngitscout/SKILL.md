@@ -4,10 +4,8 @@ version: 1.0.0
 description: Scout Nostr NIP-34 git repositories (first), GitHub, and GitLab for existing open-source code, tools, and conventions before building from scratch. Use before designing a new Nostr feature, tool, or skill; skip for trivial local edits or non-Nostr projects.
 author: sudocarlos
 license: MIT
-metadata:
-  hermes:
-    tags: [nostr, nip34, git, scout, search, open-source]
-    related_skills: [nostr, nostr-git]
+tags: "nostr, nip34, git, scout, search, open-source"
+related_skills: "nostr, nostr-git"
 ---
 
 # ngitscout — Nostr-first open-source scouting

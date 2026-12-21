@@ -4,10 +4,8 @@ version: 1.0.0
 description: Security rules for Nostr client UIs, admin panels, and trust-sensitive relay queries. Use when building or reviewing any UI that renders untrusted Nostr events/profiles/tags or queries admin, owner, or addressable events.
 author: sudocarlos
 license: MIT
-metadata:
-  hermes:
-    tags: [nostr, security, xss, csp, nip46, nip07, auth]
-    related_skills: [nostr, nostr-git, nostr-dms]
+tags: "nostr, security, xss, csp, nip46, nip07, auth"
+related_skills: "nostr, nostr-git, nostr-dms"
 ---
 
 # Nostr Client & UI Security

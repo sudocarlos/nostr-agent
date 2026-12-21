@@ -49,6 +49,21 @@ test("all JSON manifests and hook configs parse cleanly, sync versions, and reso
   assert.equal(parsed["plugin.json"].name, "nostr-agent");
   assert.equal(parsed["plugin.json"].name, parsed[".antigravity-plugin/plugin.json"].name);
   assert.equal(parsed["plugin.json"].description, parsed[".antigravity-plugin/plugin.json"].description);
+
+  // Root plugin.json must pass Hermes Agent Plugins v1 manifest validation
+  const rootPlugin = parsed["plugin.json"];
+  assert.equal(rootPlugin.$schema, "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json");
+  const allowedPluginFields = ["$schema", "name", "version", "description", "author", "homepage", "repository", "license", "keywords", "extensions"];
+  assert.deepEqual(
+    Object.keys(rootPlugin).filter((field) => !allowedPluginFields.includes(field)),
+    [],
+    "Root plugin.json contains non-v1 fields",
+  );
+  assert.ok(rootPlugin.author && typeof rootPlugin.author === "object" && !Array.isArray(rootPlugin.author));
+  for (const [field, value] of Object.entries(rootPlugin.author)) {
+    assert.ok(["name", "email", "url"].includes(field) && typeof value === "string", `invalid author field: ${field}`);
+  }
+  assert.ok(Array.isArray(rootPlugin.keywords) && rootPlugin.keywords.every((keyword) => typeof keyword === "string"));
   assert.equal(parsed[".claude-plugin/marketplace.json"].name, "nostr-agent-marketplace");
   assert.equal(parsed[".agents/plugins/marketplace.json"].name, "nostr-agent-marketplace");
   const codexSource = parsed[".agents/plugins/marketplace.json"].plugins[0].source;
@@ -203,6 +218,25 @@ test("rules/AGENTS.md is harness-neutral and skills/harnesses pass strict hygien
     assert.ok(fm, `skills/${entry.name}/SKILL.md missing YAML frontmatter`);
     const nameMatch = fm[1].match(/^name:\s*(\S+)/m);
     assert.equal(nameMatch?.[1], entry.name, `skills/${entry.name}/SKILL.md name must match folder`);
+
+    // Agent Plugins v1 requires metadata to map string keys to string values (no nested maps)
+    const fmLines = fm[1].split(/\r?\n/);
+    const metadataIndex = fmLines.findIndex((line) => /^metadata:/.test(line));
+    if (metadataIndex !== -1) {
+      const metadataLines = [];
+      for (const line of fmLines.slice(metadataIndex + 1)) {
+        if (line.trim() && !/^[ \t]/.test(line)) break;
+        if (line.trim()) metadataLines.push(line);
+      }
+      assert.ok(metadataLines.length > 0, `skills/${entry.name}/SKILL.md metadata must not be empty`);
+      for (const line of metadataLines) {
+        assert.match(
+          line,
+          /^[ \t]+[A-Za-z0-9_-]+:\s+("[^"\r\n]*"|'[^'\r\n]*')$/,
+          `skills/${entry.name}/SKILL.md metadata must map string keys to string values`,
+        );
+      }
+    }
   }
 
   for (const harness of ["antigravity", "claude-code", "codex", "opencode"]) {
