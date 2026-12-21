@@ -1,6 +1,6 @@
 {
   "name": "nostr-agent",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "author": "sudocarlos",
   "description": "Multi-harness Nostr knowledge pack: rules, protocol/git/security/DM skills, ngitscout, and nostrctl CLI.",
   "license": "MIT",

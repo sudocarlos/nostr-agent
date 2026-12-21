@@ -5,6 +5,21 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.4.0] - 2026-12-20
+
+### Added
+- `nostrctl.py git pr` (`kind 1618`) and `git pr-update` (`kind 1619`) with local repo/branch/tip/merge-base auto-detection, `refs/nostr/<id>` GRASP push + `git ls-remote` verification, and multi-relay readback.
+- `nostrctl.py git issue` (`kind 1621`) with repeatable `-t`/`--label` tags and multi-relay readback.
+- `nostrctl.py git show <id-or-prefix>` to resolve `1617`/`1618`/`1621` events by full ID or 8+ char prefix and display reconciled status, metadata, body, and timeline (`1619`, `1630`–`1633`, `1111`).
+- Offline unit tests in `tests/verify.mjs` covering `readback --relays`, `git pr`/`pr-update`/`issue` dry-run tags, `git show` CLI wiring, and `_push_and_verify_grasp` against a bare repo.
+
+### Fixed
+- `nostrctl.py readback --relays` now accepts space-separated, comma-separated, and repeated relay flags.
+- Hardened `_is_hex` and normalized abbreviated/uppercase `--tip` SHAs before `git ls-remote` verification.
+
+### Docs
+- Updated `skills/nostr-git/references/nip34-proposals.md` and `nip34-issues.md` to use `nostrctl git` subcommands.
+
 ## [0.3.0] - 2026-12-18
 
 ### Added
