@@ -27,7 +27,28 @@ ngit pr list --json
 ```
 `ngit send` pushes branch refs to GRASP (for PRs) or formats patches and publishes the NIP-34 events to the repo's announced relays.
 
-### Option B: `git format-patch` + `nak` fallback (email-style patch `kind 1617`)
+### Option B: `nostrctl.py git pr` / `pr-update` (branch PR `kind 1618` / `1619`, no `ngit` required)
+Publishes `kind 1618` or `kind 1619`, pushes `<tip>:refs/nostr/<event-id>` to the target GRASP server(s), and runs multi-relay readback + `git ls-remote` verification automatically:
+```bash
+# Preview tags and target relays/clones offline
+python3 ../nostr/scripts/nostrctl.py git pr \
+  --repo 30617:<owner-hex>:<repo> \
+  --subject "fix: handle empty retention range" \
+  --body-file pr.md \
+  --dry-run --json
+
+# Publish kind-1618 PR and push refs/nostr/<pr-id> (auto-detects branch, tip, merge-base from cwd)
+python3 ../nostr/scripts/nostrctl.py git pr \
+  --repo 30617:<owner-hex>:<repo> \
+  --subject "fix: handle empty retention range" \
+  --body-file pr.md
+
+# After rebasing or adding commits, publish kind-1619 update (accepts 8+ char prefix or full ID)
+python3 ../nostr/scripts/nostrctl.py git pr-update <pr-id-or-prefix> \
+  --repo 30617:<owner-hex>:<repo>
+```
+
+### Option C: `git format-patch` + `nak` fallback (email-style patch `kind 1617`)
 Useful when `ngit` is not installed or when contributing a single clean patch directly to a repo's relays:
 ```bash
 # 1. Generate a clean patch file for the top commit
@@ -54,6 +75,7 @@ Read back the published patch ID from every target relay before considering it d
 Never rely on eyeballing a single relay. Reconcile proposals (`1617`, `1618`, `1619`) against status events (`1630`–`1633`) across all announced repo relays:
 ```bash
 python3 ../nostr/scripts/nostrctl.py git list 30617:<owner-hex>:<repo> --type proposals --state open
+python3 ../nostr/scripts/nostrctl.py git show <id-or-8char-prefix> --repo 30617:<owner-hex>:<repo>
 ```
 
 ### Apply or merge locally

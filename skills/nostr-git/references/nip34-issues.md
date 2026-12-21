@@ -24,6 +24,23 @@ from NIP-34 (github.com/nostr-protocol/nips, `34.md`).
 - **Routing:** issues (like patches) SHOULD go to the relays named in the repo
   announcement's `relays` tag; include the repo `a` tag.
 
+## CLI shortcuts (`nostrctl.py git`)
+Prefer `nostrctl.py git` over hand-rolled `nak` pipelines for creating, inspecting, and triaging issues:
+```bash
+# Open a kind-1621 issue with multi-relay readback
+python3 ../nostr/scripts/nostrctl.py git issue \
+  --repo 30617:<owner-hex>:<repo> \
+  --subject "Bug: empty feed crashes parser" \
+  --body-file issue.md \
+  -t bug
+
+# Inspect one issue/PR/patch by full 64-char ID or 8+ char prefix (includes status history & NIP-22 comments)
+python3 ../nostr/scripts/nostrctl.py git show <id-or-8char-prefix> --repo 30617:<owner-hex>:<repo>
+
+# Reconcile open issues mechanically
+python3 ../nostr/scripts/nostrctl.py git list 30617:<owner-hex>:<repo> --type issues --state open
+```
+
 ## Rules
 - A root issue/patch/PR is Open by default; the MOST RECENT Status event (by
   `created_at`) from the issue author OR a maintainer is the valid one. So:
