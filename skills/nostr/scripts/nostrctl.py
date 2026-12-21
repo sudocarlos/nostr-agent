@@ -1847,13 +1847,11 @@ def cmd_reply(args):
 
 
 def _is_hex(value, min_len=8, max_len=64):
-    if not isinstance(value, str) or not (min_len <= len(value) <= max_len):
-        return False
-    try:
-        int(value, 16)
-        return True
-    except ValueError:
-        return False
+    return (
+        isinstance(value, str)
+        and min_len <= len(value) <= max_len
+        and all(c in "0123456789abcdefABCDEF" for c in value)
+    )
 
 
 def _is_hex64(value):
@@ -1964,12 +1962,14 @@ def _resolve_local_git_pr_refs(cwd=None, branch=None, tip=None, merge_base=None)
         tp = _git_run(["rev-parse", ref], cwd=cwd, timeout=15)
         if tp.returncode != 0 or not tp.stdout.strip():
             raise ValueError(f"could not resolve git tip SHA (pass --tip): {tp.stderr.strip()}")
-        tip = tp.stdout.strip()
-    elif len(tip.strip()) < 40:
-        # Expand abbreviated SHAs so git ls-remote full-SHA verification matches.
-        tp = _git_run(["rev-parse", "--verify", tip.strip()], cwd=cwd, timeout=15)
-        if tp.returncode == 0 and tp.stdout.strip():
-            tip = tp.stdout.strip()
+        tip = tp.stdout.strip().lower()
+    else:
+        tip = tip.strip().lower()
+        if len(tip) < 40:
+            # Expand abbreviated SHAs so git ls-remote full-SHA verification matches.
+            tp = _git_run(["rev-parse", "--verify", tip], cwd=cwd, timeout=15)
+            if tp.returncode == 0 and tp.stdout.strip():
+                tip = tp.stdout.strip().lower()
     if not merge_base:
         for base_ref in ("origin/HEAD", "origin/main", "origin/master", "main", "master"):
             mb = _git_run(["merge-base", tip, base_ref], cwd=cwd, timeout=15)
@@ -2762,6 +2762,8 @@ def cmd_git_pr_update(args):
     clones = _parse_clones(args.clone)
     euc = ""
     root_pr_id = args.pr_id.strip().lower()
+    if not _is_hex(root_pr_id, 8, 64):
+        _err(f"invalid PR event ID or prefix: {args.pr_id!r} (expected 8..64 hex chars)", code=2)
     pr_author_hex = None
 
     if args.dry_run and _is_hex64(root_pr_id):
@@ -2911,6 +2913,10 @@ def cmd_git_show(args):
     except ValueError as e:
         _err(str(e), code=2)
 
+    query_id = args.id.strip().lower()
+    if not _is_hex(query_id, 8, 64):
+        _err(f"invalid event ID or prefix: {args.id!r} (expected 8..64 hex chars)", code=2)
+
     relays = parse_relays(args.relay)
     seed_relays = relays or list(DEFAULT_GRASP_RELAYS)
     repo_ev = _fetch_latest_repo_event(30617, owner_hex, repo_id, seed_relays, timeout=args.timeout)
@@ -2918,7 +2924,6 @@ def cmd_git_show(args):
     if not relays:
         relays = meta["relays"] or list(DEFAULT_GRASP_RELAYS)
 
-    query_id = args.id.strip().lower()
     root_ev = None
     if _is_hex64(query_id):
         res = run_nak(["req", "-i", query_id] + relays, timeout=args.timeout, exit_on_timeout=False)

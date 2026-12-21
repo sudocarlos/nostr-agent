@@ -931,8 +931,13 @@ with tempfile.TemporaryDirectory() as src_dir, tempfile.TemporaryDirectory() as 
     _sp.run(["git", "-C", src_dir, "add", "file.txt"], check=True)
     _sp.run(["git", "-C", src_dir, "commit", "-m", "init"], check=True, stdout=_sp.DEVNULL)
     full_sha = _sp.check_output(["git", "-C", src_dir, "rev-parse", "HEAD"], text=True).strip()
+    assert nostrctl._is_hex("0x" + "a" * 62, 64, 64) is False
+    assert nostrctl._is_hex("1234_5678", 8, 64) is False
+    assert nostrctl._is_hex(" aaaaaaa", 8, 64) is False
     _, norm_tip, _ = nostrctl._resolve_local_git_pr_refs(cwd=src_dir, tip=full_sha[:8], merge_base=full_sha)
     assert norm_tip == full_sha
+    _, norm_upper, _ = nostrctl._resolve_local_git_pr_refs(cwd=src_dir, tip="  " + full_sha.upper() + " ", merge_base=full_sha)
+    assert norm_upper == full_sha
     push_res, push_ok = nostrctl._push_and_verify_grasp(norm_tip, f"refs/nostr/{pr_id}", [bare_dir], cwd=src_dir)
     assert push_ok is True and len(push_res) == 1 and push_res[0]["verified"] is True
 
