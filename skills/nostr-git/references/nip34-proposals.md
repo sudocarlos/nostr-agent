@@ -50,7 +50,7 @@ nak event -k 1619 -t a="$REPO" -p "$OWNER" -t r="$EUC" \
 For **each** PR or update, review the signed JSON and [publish the saved file](nip34-issues.md#publish-and-verify-a-saved-event) to the repo relays **before pushing**. Use that file's own `id` as `ID`, including for kind 1619. Keep the original PR ref intact. Repeat the push and comparison for each target server (list multiple URLs in one `clone` tag separated by semicolons).
 
 ```sh
-git push "$CLONE" "$TIP:refs/nostr/$ID"
+git push "$CLONE" "${TIP:?}:refs/nostr/$ID"
 git ls-remote --exit-code "$CLONE" "refs/nostr/$ID"
 ```
 
@@ -80,25 +80,36 @@ Review the patch and [publish and verify the saved event](nip34-issues.md#publis
 
 ### Inspect and merge
 
-Run these text commands in a repo with `nip34.json`. Set `ROOT` to the full PR ID and `CTL` to the path to `skills/nostr/scripts/nostrctl.py`. Use `--all` for closed items or append a unique ID prefix to inspect a thread. Check the latest kind-1619 tip from the original PR author and review the clone URL before fetching.
+In a clean checkout with `nip34.json`, set `ROOT` to the full PR ID and `TARGET` to the intended local target branch. Use `--all` for closed items or append a unique ID prefix to inspect a thread.
 
 ```sh
 nak git patch
 nak git pr
 nak git pr "$ROOT"
-nak git pr pull "$ROOT"
-git diff "HEAD...refs/nostr/pr/$ROOT"
 ```
 
-For a branch PR, check out the target branch first. Review and test the fetched tip. With publication authorized, `nak git pr merge` merges into the current branch and publishes kind 1631 with the merge commit. It does **not** push the target branch. With a configured `nostr://` origin, push the branch and verify the resulting kind-30618 state.
+Check the signed PR and any updates from the original author. Set `TIP` to the full `c` commit ID from the latest such update or the original PR. Review the clone URLs before fetching. Stop on any error.
 
 ```sh
-nak git pr merge "$ROOT"
-git push origin main
-python3 "$CTL" git verify "$REPO"
+git switch "$TARGET" &&
+  nak git pr pull "$ROOT" &&
+  git rev-parse --verify "refs/nostr/pr/$ROOT^{commit}"
 ```
 
-Read back the merged status on each relay. If needed, find its ID with `nak req -k 1631 -a "$MAINTAINER" -t e="$ROOT" "$RELAY"` and check the merge SHA. If the push fails, report the discrepancy and retry the push without issuing another status.
+Require the printed SHA to equal `TIP`. Review `git diff "HEAD...$TIP"` and test that exact commit. Keep `TIP` fixed through the merge. In v0.23.0, `nak git pr merge "$ROOT"` can fetch a newer, unreviewed update and publishes kind 1631 before the push. For a reviewed merge, confirm authorization and merge the pinned SHA with Git.
+
+```sh
+git symbolic-ref --short HEAD | grep -Fxq -- "$TARGET" &&
+  git merge --no-ff --no-edit "$TIP"
+```
+
+Check that a new merge commit was created with `TIP` as its second parent. Test the result and record the full `git rev-parse HEAD` as `MERGE`. Push that commit to the reviewed `nostr://` origin.
+
+```sh
+git push origin "${MERGE:?}:refs/heads/$TARGET"
+```
+
+Follow [multi-GRASP verification](../SKILL.md) with one `--relay` per reviewed relay. Require `refs/heads/$TARGET` to equal `MERGE` on every server. Only then use the [status recipe](nip34-issues.md#inspect-create-and-change-status) with kind 1631 and `-t merge-commit="$MERGE" -t r="$MERGE"`. Review, publish and read back the saved event.
 
 For patches, inspect the patch content, run `git apply --check 0001.patch`, then `git am 0001.patch`. Push and verify the branch. Use the [status recipe](nip34-issues.md#inspect-create-and-change-status) with kind 1631, adding `-t q="$PATCH_ID" -t applied-as-commits="$COMMIT" -t r="$COMMIT"` for the applied patch. The same recipe covers closing without merging, drafts and reopening.
 

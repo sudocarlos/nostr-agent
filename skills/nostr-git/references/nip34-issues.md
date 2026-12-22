@@ -41,11 +41,15 @@ nak event -k 1632 -t e="$ROOT;;root" -p "$OWNER" -p "$AUTHOR" -t a="$REPO" -c "S
 
 ## Publish and verify a saved event
 
-Set `FILE` to the chosen JSON file, `ID` to its full `id`, and `CTL` to the path to `skills/nostr/scripts/nostrctl.py`. Substitute the complete, reviewed relay set from the kind-30617 announcement for the two relay variables. Readback is manual. Retry a missing relay with the same file.
+Set `FILE` to a file containing just the reviewed signed event, `ID` to its full `id`, and `CTL` to the path to `skills/nostr/scripts/nostrctl.py`. Substitute the complete, reviewed relay set from the kind-30617 announcement for the two relay variables. Stop if verification fails.
 
 ```sh
-nak verify < "$FILE"
-nak event "$RELAY1" "$RELAY2" < "$FILE"
+nak verify < "$FILE" && nak event "$RELAY1" "$RELAY2" < "$FILE"
+```
+
+After any publication attempt, check every relay, even if the write reported an error. Retry only missing relays with the same signed file.
+
+```sh
 python3 "$CTL" readback "$ID" --relays "$RELAY1" "$RELAY2"
 ```
 

@@ -34,21 +34,20 @@ Supporting references (relative to this skill):
    ngit init -d -q --name <repo>
    ```
    Publishes kind-30617 with `d=<repo>`, earliest unique commit `["r", "<root-sha>", "euc"]` (identifies the repo across forks and mirrors), multiple `clone` URLs (`https://<grasp-host>/<npub>/<repo>.git`), matching `relays` (`wss://<grasp-host>`), and optional `web` URL, and switches `origin` to `nostr://...`. Keep `--name` identical to any existing `d`-tag so `a=30617:<pubkey>:<repo>` issue and proposal anchors do not break.
-4. **First-publish gotcha:** `ngit` broadcasts the announcement to its default relay set, which may miss one of your target GRASP servers' relays (causing `failed to push to any git server`). Fix by fetching the signed event verbatim and republishing it via stdin to every announced relay:
+4. **First-publish gotcha:** `ngit` can miss a target GRASP relay. Fetch the latest signed announcement from a known relay that received it. Set `OWNER` to the hex pubkey and `IDENTIFIER` to the repo's `d` tag.
    ```bash
-   nak req -k 30617 -a <pubkey> -d <repo> > event.json
-   cat event.json | nak event wss://relay.ngit.dev wss://gitnostr.com wss://basspistol.org
+   nak req -k 30617 -a "$OWNER" -d "$IDENTIFIER" -l 1 "$SOURCE_RELAY" > event.json
    ```
-   (Use `nak event` with unmodified stdin JSON — not `nak publish`, which creates a kind-1 note.)
-5. Push state (kind-30618) + pack with plain git (not `ngit sync`, which is a no-op until a kind-30618 state event exists):
+   Check the owner, identifier, relays and clone URLs. [Republish the saved event and verify delivery](references/nip34-issues.md#publish-and-verify-a-saved-event) on the intended relays.
+5. Set `TARGET` to the default branch. Push the kind-30618 state and Git objects with Git. `ngit sync` requires an existing state event.
    ```bash
-   git push -u origin <default-branch>
+   git push -u origin "$TARGET"
    ```
 6. **Multi-GRASP read-back verification (mandatory):**
-   Confirm the pushed refs match the signed kind-30618 state on **every** announced GRASP server — either via `nostrctl.py git verify` or manual `git ls-remote`:
+   Set `REPO` to `30617:<owner-hex>:<repo-id>` and `CTL` to the path to `skills/nostr/scripts/nostrctl.py`. Pass one `--relay` per reviewed relay to avoid public defaults. The verifier contacts every announced HTTP clone. Check the target branch SHA on each reviewed clone against your pushed commit.
    ```bash
-   python3 ../nostr/scripts/nostrctl.py git verify 30617:<hex-pubkey>:<repo>
-   git ls-remote https://relay.ngit.dev/<npub>/<repo>.git refs/heads/<default-branch>
+   python3 "$CTL" git verify "$REPO" --relay "${RELAY1:?}" --relay "${RELAY2:?}"
+   git ls-remote --exit-code "$CLONE" "refs/heads/$TARGET"
    ```
    Future pushes are plain `git push origin <branch>`.
 
