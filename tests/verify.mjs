@@ -246,20 +246,7 @@ for help_argv in (
     ["identity", "--help"],
     ["identity", "show", "--help"],
     ["identity", "init", "--help"],
-    ["hex", "--help"],
-    ["fetch", "--help"],
-    ["republish", "--help"],
-    ["patch", "--help"],
-    ["readback", "--help"],
-    ["relay-list", "--help"],
-    ["probe", "--help"],
-    ["probe", "nip11", "--help"],
-    ["probe", "health", "--help"],
-    ["crawl", "--help"],
-    ["verify-ids", "--help"],
-    ["blossom-upload", "--help"],
-    ["git", "--help"],
-    ["git", "verify", "--help"],
+    ["watch", "--help"],
 ):
     out = io.StringIO()
     try:
@@ -271,79 +258,6 @@ for help_argv in (
         assert "Examples:" in out.getvalue(), f"missing Examples: in nostrctl {help_argv}"
         if help_argv == ["--help"]:
             assert "Environment:" in out.getvalue()
-
-out = io.StringIO()
-with contextlib.redirect_stdout(out):
-    nostrctl.main(["hex", fiatjaf_npub, "--json", "--debug"])
-parsed_hex = json.loads(out.getvalue())
-assert parsed_hex == {"hex": fiatjaf_hex, "npub": fiatjaf_npub}
-
-# NIP-01 canonical event ID verification + patch/republish dry-run + --nsec-file after subcommand
-sample_ev = {
-    "pubkey": fiatjaf_hex,
-    "created_at": 1700000000,
-    "kind": 30617,
-    "tags": [["d", "demo"], ["t", "nostr"]],
-    "content": "hello nostr",
-}
-sample_ev["id"] = nostrctl.compute_event_id(sample_ev)
-with tempfile.NamedTemporaryFile("w", suffix=".jsonl", delete=False, encoding="utf-8") as tf:
-    tf.write(json.dumps(sample_ev) + "\\n")
-    tmp_path = tf.name
-try:
-    checked, bad = nostrctl.verify_jsonl_file(tmp_path)
-    assert checked == 1 and bad == 0
-
-    out = io.StringIO()
-    with contextlib.redirect_stdout(out):
-        nostrctl.main([
-            "patch", tmp_path, "--kind", "30617", "--d", "demo",
-            "--set-tag", f"maintainers={fiatjaf_hex}",
-            "--nsec-file", "/tmp/unused", "--dry-run", "--json", "--debug",
-        ])
-    patched = json.loads(out.getvalue())
-    assert patched["dry_run"] is True
-    assert ["maintainers", fiatjaf_hex] in patched["event"]["tags"]
-
-    out = io.StringIO()
-    with contextlib.redirect_stdout(out):
-        nostrctl.main(["republish", tmp_path, "--to", "wss://relay.ngit.dev", "--dry-run", "--json"])
-    repub = json.loads(out.getvalue())
-    assert repub["dry_run"] is True and repub["republish_count"] == 1
-
-    out = io.StringIO()
-    with contextlib.redirect_stdout(out):
-        nostrctl.main(["blossom-upload", tmp_path, "https://blossom.example.com", "--dry-run", "--json"])
-    blossom_plan = json.loads(out.getvalue())
-    assert blossom_plan["dry_run"] is True and blossom_plan["url"] == "https://blossom.example.com/upload"
-finally:
-    os.unlink(tmp_path)
-
-# relay-list tag merge preserves non-r tags and normalizes r URLs
-merged = nostrctl._merge_relay_list_tags(
-    [["client", "my-app"], ["r", "WSS://Relay.Primal.Net/"], ["r", "wss://old.example/"]],
-    add_specs=["wss://relay.primal.net;write", "wss://nos.lol;read"],
-    remove_urls=["wss://old.example"],
-)
-assert ["client", "my-app"] in merged
-assert ["r", "wss://relay.primal.net", "write"] in merged
-assert ["r", "wss://nos.lol", "read"] in merged
-assert all("old.example" not in t[1] for t in merged if t[0] == "r")
-
-out = io.StringIO()
-with contextlib.redirect_stdout(out):
-    nostrctl.main(["relay-list", "--pubkey", fiatjaf_npub, "--add", "wss://nos.lol;write", "--dry-run", "--json"])
-rl_plan = json.loads(out.getvalue())
-assert rl_plan["dry_run"] is True and ["r", "wss://nos.lol", "write"] in rl_plan["event"]["tags"]
-
-# blossom verify_url SSRF / scheme / cross-host validation
-assert nostrctl._validate_blossom_verify_url("https://blossom.example.com/abc", "https://blossom.example.com")
-for unsafe_url in ("file:///etc/passwd", "http://blossom.example.com/abc", "https://evil.example.com/abc"):
-    try:
-        nostrctl._validate_blossom_verify_url(unsafe_url, "https://blossom.example.com")
-        raise AssertionError(f"expected ValueError for {unsafe_url}")
-    except ValueError:
-        pass
 
 # 0600 permission check rejects world-readable secret files
 if os.name == "posix":
@@ -364,13 +278,11 @@ if os.name == "posix":
     finally:
         os.unlink(kpath)
 
-err = io.StringIO()
 try:
-    with contextlib.redirect_stderr(err):
-        nostrctl.main(["hex", "not-a-valid-key"])
-    raise AssertionError("expected SystemExit on invalid key")
-except SystemExit as exc:
-    assert exc.code == 2
+    nostrctl.npub_to_hex("not-a-valid-key")
+    raise AssertionError("expected ValueError on invalid key")
+except ValueError:
+    pass
 
 # identity show + init --dry-run in an isolated XDG_CONFIG_HOME
 with tempfile.TemporaryDirectory() as tmpdir:
@@ -609,62 +521,6 @@ finally:
     else:
         os.environ["ANTIGRAVITY_CSRF_TOKEN"] = old_csrf
 
-# NIP-34 git verification
-owner_h, repo_n, atag = nostrctl.parse_repo_atag(f"30617:{fiatjaf_npub}:nostrlib")
-assert owner_h == fiatjaf_hex and repo_n == "nostrlib" and atag == f"30617:{fiatjaf_hex}:nostrlib"
-
-viewers = nostrctl.repo_viewer_urls(fiatjaf_hex, "nostrlib")
-assert viewers["gitano"].endswith(f"/{fiatjaf_npub}/nostrlib")
-assert viewers["gitworkshop"] == f"https://gitworkshop.dev/{fiatjaf_npub}/nostrlib"
-assert viewers["viewsource"] == f"https://viewsource.win/{fiatjaf_npub}/nostrlib"
-
-repo_ev = {
-    "id": "9" * 64,
-    "kind": 30617,
-    "pubkey": fiatjaf_hex,
-    "created_at": 1700000000,
-    "tags": [
-        ["d", "nostrlib"],
-        ["r", "32c21eb6523d5381e35bc69838baff8d98c4553c", "euc"],
-        ["relays", "wss://relay.ngit.dev", "wss://gitnostr.com"],
-        ["clone", f"https://relay.ngit.dev/{fiatjaf_npub}/nostrlib.git", f"https://gitnostr.com/{fiatjaf_npub}/nostrlib.git"],
-    ],
-    "content": "",
-}
-meta = nostrctl.extract_repo_meta(repo_ev)
-assert meta["euc"] == "32c21eb6523d5381e35bc69838baff8d98c4553c"
-assert meta["relays"] == ["wss://relay.ngit.dev", "wss://gitnostr.com"]
-assert meta["clones"] == [f"https://{host}/{fiatjaf_npub}/nostrlib.git" for host in ("relay.ngit.dev", "gitnostr.com")]
-
-state_ev = {"kind": 30618, "tags": [["d", "nostrlib"], ["refs/heads/master", "111"], ["refs/tags/v1", "222"], ["refs/tags/v1^{}", "333"], ["HEAD", "ref: refs/heads/master"]]}
-parsed_refs = nostrctl.parse_git_ls_remote("111\\trefs/heads/master\\n222\\trefs/tags/v1\\n333\\trefs/tags/v1^{}\\n")
-assert nostrctl.compare_repo_state(state_ev, parsed_refs)["in_sync"] is True
-drift = nostrctl.compare_repo_state(state_ev, {"refs/heads/master": "999"})
-assert drift["in_sync"] is False and len(drift["mismatched"]) == 1 and len(drift["missing"]) == 1
-
-# readback --relays accepts space-separated, comma-separated, and repeated flags
-import subprocess as _sp
-event_id = "1" * 64
-seen_rb_relays = []
-orig_run_nak = nostrctl.run_nak
-def _fake_readback_nak(args, **_kw):
-    seen_rb_relays.append(args[-1])
-    return _sp.CompletedProcess(["nak"] + args, 0, json.dumps({"id": event_id, "kind": 1}) + "\\n", "")
-nostrctl.run_nak = _fake_readback_nak
-try:
-    for rb_argv, expected in (
-        (["readback", event_id, "--relays", "wss://r1.example", "wss://r2.example", "--json"], ["wss://r1.example", "wss://r2.example"]),
-        (["readback", event_id, "--relays", "wss://r1.example,wss://r2.example", "--json"], ["wss://r1.example", "wss://r2.example"]),
-        (["readback", event_id, "--relays", "wss://r1.example", "--relays", "wss://r2.example", "--json"], ["wss://r1.example", "wss://r2.example"]),
-    ):
-        seen_rb_relays.clear()
-        out = io.StringIO()
-        with contextlib.redirect_stdout(out):
-            nostrctl.main(rb_argv)
-        rb_res = json.loads(out.getvalue())
-        assert rb_res["all_found"] is True and seen_rb_relays == expected
-finally:
-    nostrctl.run_nak = orig_run_nak
 `;
 
   const pyUnit = spawnSync(
