@@ -11,7 +11,7 @@
 1. **Find the recipient's LNURL** from their kind-0 profile: `lud16` (email-style) or `lud06` (bech32). HTTPS is required for both the LNURL and its callback. Resolve with `nak profile <pubkey>` or a raw kind-0 `nak req`.
 2. **Craft a kind-9734 zap request** — signed but **not** published to relays; it is sent to the LNURL callback as a query parameter:
    ```sh
-   nak event -k 9734 -c '' -p <recipient> -e <note-id> -t amount=<msat> -t relays=wss://relay.primal.net
+   nak event -k 9734 -c '' -p <recipient> -e <note-id> -t amount=<msat> -t relays=wss://relay.primal.net < /dev/null
    ```
    (No relay args. NIP-57 requires a `relays` tag so the wallet knows where to publish the kind-9735 receipt; for addressable targets of kinds 30000–39999, include an `a` tag instead of `e`; always include a `p` tag naming the recipient.)
 3. **Fetch the invoice:**
@@ -20,10 +20,14 @@
 5. **Hand the invoice to the operator** (QR/URI); never pay it autonomously.
 6. **Verify receipts** — kind-9735 events published by the LNURL service:
    ```sh
-   nak req -k 9735 -e <event-id> $NOSTR_RELAYS
-   nak req -k 9735 -a <a-tag-value> $NOSTR_RELAYS
+   nak req -k 9735 -e <event-id> <relay-1> <relay-2> < /dev/null
+   nak req -k 9735 -t a=<kind:pubkey:d> <relay-1> <relay-2> < /dev/null
    ```
-   Sum sats from the `amount` tag, else the BOLT11 in the description, else the zap request description.
+   Relays return forged receipts too, so count one only if both checks from NIP-57 Appendix F pass:
+   - Its `pubkey` equals the `nostrPubkey` from the recipient's LNURL response.
+   - The amount in its `bolt11` tag equals the `amount` tag of the zap request in its `description`, if that tag is present.
+
+   Sum the `bolt11` amounts. A receipt is the LNURL provider's word, not proof of payment.
 
 ## NIP-47 (NWC) requests
 

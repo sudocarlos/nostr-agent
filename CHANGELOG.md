@@ -7,11 +7,48 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Breaking changes
+- One skill, `nostr`, replaces five. The `nostr-git`, `nostr-security`, `nostr-dms` and `ngitscout` skills are gone, with their OpenCode commands. Security and DM guidance moved to [references](skills/nostr/references/).
+- Nothing is injected into sessions any more. The rules, harness notes and hooks are gone, so the key and payment rules apply only once the skill loads.
+- Removed `ngitscout`. Search `wss://index.ngit.dev` with `nak`, as [the skill](skills/nostr/SKILL.md) shows.
+- Removed `nostrctl hex`, `fetch`, `republish`, `patch`, `readback`, `relay-list`, `probe`, `crawl`, `verify-ids`, `blossom-upload` and `git verify`. [`nak` recipes](skills/nostr/references/nak.md) replace them, and `git ls-remote` on each server replaces `git verify`. `identity`, `watch` and `reply` stay.
+- Git work now needs `ngit`, and editing events needs `jq`.
+- Dropped the GRASP server notes, the NIP-34 event recipes and the legacy `htree` notes. They remain in [v0.5.0](https://github.com/sudocarlos/nostr-agent/tree/e753d42/skills/nostr-git).
+
+### Added
+- `references/identity.md`: first-use identity, `ngit` login, watching and replying.
+- `references/local-testing.md` and `tests/recipes.sh`: rehearse the `nak` and `ngit` recipes on loopback relays.
+
+### Fixed
+- `nak nip` omits unrecommended NIPs. The docs said it listed them.
+- NIP-72 is marked as unrecommended.
+- The docs no longer pass a `bunker://` URI as an argument.
+- `on_event_conversation.py` quotes the reply command. A sender's relay list could add shell commands to it.
+- `nostrctl reply --mode note` sends text that starts with `@` as text. `nak` treated it as a file to publish.
+- `nostrctl` no longer prints the `bunker://` URI when a remote signer fails.
+- `nostrctl watch` leaves a DM unseen when the signer fails, so `--backfill` can retry it.
+- `nostrctl identity init --generate` keeps an existing `agent.nsec` unless `--force` is given.
+- Thread context in agent prompts is marked as untrusted.
+- `nostrctl watch` reads the inbox of the key it signs with. With another key in `NOSTR_SECRET_KEY`, it dropped the saved identity's DMs.
+- `nostrctl watch` looks back five days for DMs, because their dates can be shifted by two days.
+- `nostrctl watch` logs in to relays that serve DMs only to their recipient.
+- A broken relay address in a kind-10050 list no longer stops `nostrctl watch` or `reply`.
+- `nostrctl watch` and `reply` stop with an error when the DM relay lookup fails. They used the default relays without a warning.
+- A single `nostrctl watch --once` poll and a running `watch` keep each other's list of handled messages.
+- `nostrctl watch` looks for a sender's DM relay list on the general relays too. Replies could go to the agent's own inbox relay.
+- A running `nostrctl watch` reconnects every 10 minutes, so it hears relays again that were down.
+- A first `nostrctl watch` stops when it cannot read the waiting DMs. It passed them on as new later.
+- `nostrctl watch --ack-on-success` keeps rate-limited messages unseen. It dropped them.
+- With `nostrctl watch --nsec-file`, the reply command names the same key file. Another identity could sign the reply.
+- `nostrctl watch` stops when it gets a remote signer other than the saved one. It read the saved identity's inbox.
+- Agent prompts show when each message was sent, and a retried DM is no longer in its own history.
+- `nostrctl reply --mode note` rejects event IDs that are not hex.
+
 ## [0.5.0] - 2026-12-22
 
 ### Breaking changes
-- Removed `nostrctl git list`, `show`, `pr`, `pr-update`, `issue` and `status`. `git verify` remains. [Triage with `nak git`](skills/nostr-git/SKILL.md) requires a local `nip34.json` and returns text. The previous JSON summaries and address-only lookup are gone.
-- Use [`ngit send` or signed PR events](skills/nostr-git/references/nip34-proposals.md) and [`nak event` for issues and status](skills/nostr-git/references/nip34-issues.md). Preview by omitting relays, then publish the saved JSON and run `nostrctl readback` manually. Merge the reviewed SHA with Git. Check for automatic status publication by `ngit` before signing another event.
+- Removed `nostrctl git list`, `show`, `pr`, `pr-update`, `issue` and `status`. `git verify` remains. [Triage with `nak git`](https://github.com/sudocarlos/nostr-agent/blob/e753d42/skills/nostr-git/SKILL.md) requires a local `nip34.json` and returns text. The previous JSON summaries and address-only lookup are gone.
+- Use [`ngit send` or signed PR events](https://github.com/sudocarlos/nostr-agent/blob/e753d42/skills/nostr-git/references/nip34-proposals.md) and [`nak event` for issues and status](https://github.com/sudocarlos/nostr-agent/blob/e753d42/skills/nostr-git/references/nip34-issues.md). Preview by omitting relays, then publish the saved JSON and run `nostrctl readback` manually. Merge the reviewed SHA with Git. Check for automatic status publication by `ngit` before signing another event.
 - `ngitscout` no longer ships its Nostr baseline. The first Nostr search downloads it from GitHub, checks its SHA-256 hashes and caches it. Offline searches with an empty cache return no results.
 
 ### Added

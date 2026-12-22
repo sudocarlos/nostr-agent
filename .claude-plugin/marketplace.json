@@ -1,6 +1,6 @@
 {
   "name": "nostr-agent-marketplace",
-  "description": "Multi-harness Nostr knowledge pack for Nostr users and developers",
+  "description": "Nostr skill for Nostr users and developers",
   "owner": {
     "name": "sudocarlos",
     "url": "https://github.com/sudocarlos"
@@ -8,7 +8,7 @@
   "plugins": [
     {
       "name": "nostr-agent",
-      "description": "Multi-harness Nostr knowledge pack: rules, protocol/git/security/DM skills, ngitscout, and nostrctl CLI.",
+      "description": "One Nostr skill for coding agents: safe key handling, nak and ngit recipes, client security, DMs, zaps and Blossom.",
       "version": "0.5.0",
       "source": "./",
       "author": {

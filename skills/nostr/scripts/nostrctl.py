@@ -1,71 +1,60 @@
 #!/usr/bin/env python3
-"""nostrctl — consolidated stdlib + nak CLI for Nostr user and developer chores.
+"""nostrctl — agent identity, inbound event watching and replies on top of nak.
 
 Subcommands:
   nostrctl identity show|init|set-operator|allow  inspect or configure persistent agent identity & allowlist
-  nostrctl hex <npub|hex>                 convert npub <-> hex (BIP-173 bech32, offline)
-  nostrctl fetch <npub|hex>               resilient nak req wrapper (stdin=DEVNULL, no --uniq)
   nostrctl watch ...                      stream or poll (--once) operator/allowlist notes & NIP-17 DMs
-  nostrctl republish <file> --to R[,R]    verbatim signed-event rebroadcast via nak event
-  nostrctl patch <file> ...               update tags on replaceable/addressable event + publish
-  nostrctl readback <id...> --relays R    verify event IDs exist on target relays
-  nostrctl relay-list ...                 inspect or edit NIP-65 kind-10002 relay lists
-  nostrctl probe nip11 <relay...>         concurrent HTTP NIP-11 software & bucket classifier
-  nostrctl probe health <relay...>        live nak req -l 1 relay reachability check
-  nostrctl crawl ...                      kind-30617 crawl via nak + Python dedupe
-  nostrctl verify-ids <file.jsonl>        NIP-01 SHA-256 canonical event-ID spot-check
-  nostrctl blossom-upload <file> <url>    BUD-11 padded-base64 PUT /upload + GET hash verify
-  nostrctl git verify <repo>              verify NIP-34 state against GRASP refs
+  nostrctl reply ...                      send a NIP-17 DM or kind-1 reply as the saved identity
 
 Design rules:
 - 100% Python stdlib + `nak` binary on PATH (zero third-party Python dependencies).
 - Signing key comes ONLY from NOSTR_SECRET_KEY env or --nsec-file <0600-path>.
   Never accepts nsec as a positional/value arg and never prints or logs secrets.
-- Read-only subcommands work keyless.
 """
 import argparse
-import base64
-import concurrent.futures
-import hashlib
 import json
 import os
 import queue
+import re
 import shlex
 import shutil
 import signal
-import socket
-import ssl
 import stat
 import subprocess
 import sys
 import tempfile
 import threading
 import time
-import urllib.error
 import urllib.parse
-import urllib.request
 
 VERSION = "0.3.0"
-UA = f"nostrctl/{VERSION} (stdlib; nak-first)"
 CHARSET = "qpzry9x8gf2tvdw0s3jn54khce6mua7l"
 DEFAULT_RELAYS = ["wss://relay.primal.net", "wss://relay.snort.social"]
-DEFAULT_GRASP_RELAYS = ["wss://relay.ngit.dev", "wss://gitnostr.com"]
-GITANO_NSITE_BASE = "https://36j5hgdu9ox7cjssae4rk1mc9fqb1ibd6ibbmi9h1fzzr095skgitano.nsite.lol"
 MAX_ALLOWLIST = 20
 MAX_SEEN_IDS = 10000
 MAX_THREAD_CONTEXT = 10
-DM_LOOKBACK_SECONDS = 3 * 24 * 3600
+LOOKBACK_SECONDS = 3 * 24 * 3600
+# Senders may date a gift wrap up to two days back (NIP-59)
+DM_LOOKBACK_SECONDS = LOOKBACK_SECONDS + 2 * 24 * 3600
+# nak keeps streaming without a relay that was down or restarted, so watch reconnects regularly
+RECONNECT_SECONDS = 600
 SEEN_TTL_SECONDS = 7 * 24 * 3600
-SSL_CONTEXT = ssl.create_default_context()
 DEBUG = False
-
-SKILL_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-DEFAULT_CRAWL_RELAYS = os.path.join(SKILL_DIR, "references", "ngit-crawl-relays.txt")
 
 
 def _debug(msg):
     if DEBUG:
         print(f"[debug] {msg}", file=sys.stderr)
+
+
+def _redact(text):
+    """nak puts the full bunker:// URI, secret included, in its connection errors."""
+    return re.sub(r"bunker://\S+", "bunker://<redacted>", text)
+
+
+def _debug_lines(pipe):
+    for line in pipe:
+        _debug(_redact(line.rstrip()))
 
 
 def _err(msg, code=1):
@@ -151,15 +140,6 @@ def hex_to_npub(hex_str):
     poly = _polymod(_hrp_expand("npub") + data + [0] * 6) ^ 1
     checksum = [(poly >> 5 * (5 - i)) & 31 for i in range(6)]
     return "npub1" + "".join(CHARSET[d] for d in data + checksum)
-
-
-def compute_event_id(ev):
-    ser = json.dumps(
-        [0, ev["pubkey"], ev["created_at"], ev["kind"], ev["tags"], ev["content"]],
-        separators=(",", ":"),
-        ensure_ascii=False,
-    ).encode("utf-8")
-    return hashlib.sha256(ser).hexdigest()
 
 
 # ---------- nak & key custody helpers ----------
@@ -284,7 +264,7 @@ def run_nak(args, stdin_text=None, timeout=60, env=None, exit_on_timeout=True):
     cmd = [nak_bin] + list(args)
     _debug("RUN " + " ".join(cmd))
     try:
-        return subprocess.run(
+        res = subprocess.run(
             cmd,
             input=stdin_text,
             stdin=None if stdin_text is not None else subprocess.DEVNULL,
@@ -293,6 +273,8 @@ def run_nak(args, stdin_text=None, timeout=60, env=None, exit_on_timeout=True):
             timeout=timeout,
             env=env,
         )
+        res.stderr = _redact(res.stderr)
+        return res
     except subprocess.TimeoutExpired:
         if not exit_on_timeout:
             return subprocess.CompletedProcess(cmd, 124, "", f"nak timed out after {timeout}s")
@@ -337,14 +319,6 @@ def parse_jsonl_events(text):
         if isinstance(obj, dict) and "id" in obj and "kind" in obj:
             events.append(obj)
     return events
-
-
-def read_events_file(path):
-    try:
-        with open(path, encoding="utf-8") as fh:
-            return parse_jsonl_events(fh.read())
-    except OSError as e:
-        _err(f"cannot read {path}: {e.strerror or e}", code=2)
 
 
 # ---------- subcommands ----------
@@ -449,6 +423,13 @@ def cmd_identity_init(args):
     os.makedirs(_identity_dir(), mode=0o700, exist_ok=True)
 
     if args.generate:
+        # identity.json can be missing or damaged while the key is still the only copy
+        if os.path.exists(_default_key_path()) and not args.force:
+            _err(
+                f"key file already exists: {_default_key_path()} — reuse it with --nsec-file, or "
+                "pass --force only if the operator explicitly asked to replace it",
+                code=2,
+            )
         gen = run_nak(["key", "generate"], timeout=15)
         if gen.returncode != 0 or not gen.stdout.strip():
             _err(gen.stderr.strip() or "nak key generate failed", code=1)
@@ -563,638 +544,6 @@ def cmd_identity_allow(args):
         print(f"{action}: {hex_to_npub(pk)} ({len(allow)}/{MAX_ALLOWLIST})")
 
 
-def cmd_hex(args):
-    val = args.value.strip()
-    try:
-        if val.lower().startswith("npub1"):
-            hx = npub_to_hex(val)
-            npub = hex_to_npub(hx)
-        else:
-            npub = hex_to_npub(val)
-            hx = npub_to_hex(npub)
-    except ValueError as e:
-        _err(f"invalid npub/hex: {e}", code=2)
-    if args.json:
-        print(json.dumps({"hex": hx, "npub": npub}))
-    else:
-        print(hx if val.lower().startswith("npub1") else npub)
-
-
-def cmd_fetch(args):
-    try:
-        author = npub_to_hex(args.pubkey)
-    except ValueError as e:
-        _err(f"invalid pubkey: {e}", code=2)
-    relays = parse_relays(args.relay) or DEFAULT_RELAYS
-    nak_args = ["req", "-a", author]
-    for k in args.kind or []:
-        nak_args.extend(["-k", str(k)])
-    if args.limit:
-        nak_args.extend(["-l", str(args.limit)])
-    if args.paginate:
-        nak_args.append("--paginate")
-    if args.auth:
-        nak_args.append("--auth")
-    nak_args.extend(relays)
-
-    env = load_signing_env(args.nsec_file) if args.auth else None
-    res = run_nak(nak_args, timeout=args.timeout, env=env)
-    seen = {}
-    for ev in parse_jsonl_events(res.stdout):
-        seen[ev["id"]] = ev
-    events = sorted(seen.values(), key=lambda e: (-int(e.get("created_at", 0)), e["id"]))
-
-    if args.out:
-        with open(args.out, "w", encoding="utf-8") as fh:
-            for ev in events:
-                fh.write(json.dumps(ev, ensure_ascii=False) + "\n")
-        print(f"[nostrctl: wrote {len(events)} unique events to {args.out}]", file=sys.stderr)
-    elif args.json:
-        print(json.dumps({"pubkey": author, "count": len(events), "events": events}, indent=1))
-    else:
-        for ev in events:
-            print(json.dumps(ev, ensure_ascii=False))
-    if res.returncode != 0 and not events:
-        _err(res.stderr.strip() or f"nak req exited {res.returncode}", code=1)
-
-
-def cmd_republish(args):
-    events = read_events_file(args.file)
-    if args.kind is not None:
-        events = [e for e in events if e.get("kind") == args.kind]
-    if args.d is not None:
-        events = [
-            e
-            for e in events
-            if any(t and t[0] == "d" and len(t) > 1 and t[1] == args.d for t in e.get("tags", []))
-        ]
-    if not events:
-        _err("no matching signed events in file", code=2)
-    relays = parse_relays(args.to)
-    if not relays:
-        _err("--to requires at least one relay", code=2)
-    if args.dry_run:
-        plan = {
-            "dry_run": True,
-            "republish_count": len(events),
-            "ids": [e.get("id", "") for e in events],
-            "relays": relays,
-        }
-        if args.json:
-            print(json.dumps(plan, indent=1))
-        else:
-            print(f"[dry-run] would republish {len(events)} event(s) to {', '.join(relays)}")
-        return
-    payload = "\n".join(json.dumps(e, ensure_ascii=False) for e in events) + "\n"
-    res = run_nak(["event"] + relays, stdin_text=payload, timeout=args.timeout)
-    if args.json:
-        print(
-            json.dumps(
-                {
-                    "republished": len(events),
-                    "relays": relays,
-                    "ok": res.returncode == 0,
-                    "stderr": res.stderr.strip(),
-                },
-                indent=1,
-            )
-        )
-    else:
-        if res.stdout.strip():
-            print(res.stdout.strip())
-        if res.stderr.strip():
-            print(res.stderr.strip(), file=sys.stderr)
-    if res.returncode != 0:
-        sys.exit(1)
-
-
-def cmd_patch(args):
-    events = read_events_file(args.file)
-    matches = [e for e in events if e.get("kind") == args.kind]
-    if args.d is not None:
-        matches = [
-            e
-            for e in matches
-            if any(t and t[0] == "d" and len(t) > 1 and t[1] == args.d for t in e.get("tags", []))
-        ]
-    if not matches:
-        _err("no matching event found to patch", code=2)
-    matches.sort(key=lambda e: int(e.get("created_at", 0)), reverse=True)
-    ev = dict(matches[0])
-    tags = [list(t) for t in ev.get("tags", [])]
-
-    for spec in args.set_tag or []:
-        if "=" not in spec:
-            _err(f"invalid --set-tag {spec!r} (expected key=val[,val...])", code=2)
-        key, raw_vals = spec.split("=", 1)
-        vals = [v.strip() for v in raw_vals.split(",") if v.strip()]
-        tags = [t for t in tags if not (t and t[0] == key)]
-        tags.append([key] + vals)
-
-    for spec in args.add_tag or []:
-        if "=" not in spec:
-            _err(f"invalid --add-tag {spec!r} (expected key=val[,val...])", code=2)
-        key, raw_vals = spec.split("=", 1)
-        vals = [v.strip() for v in raw_vals.split(",") if v.strip()]
-        tags.append([key] + vals)
-
-    unsigned = {
-        "kind": ev["kind"],
-        "created_at": int(time.time()),
-        "tags": tags,
-        "content": args.content if args.content is not None else ev.get("content", ""),
-    }
-    relays = parse_relays(args.publish_to)
-    if args.dry_run:
-        plan = {"dry_run": True, "event": unsigned, "publish_to": relays}
-        if args.json:
-            print(json.dumps(plan, indent=1))
-        else:
-            print(json.dumps(unsigned, ensure_ascii=False, indent=2))
-            print(
-                f"[dry-run] would sign and publish to {', '.join(relays) if relays else '(local sign only)'}",
-                file=sys.stderr,
-            )
-        return
-    env = load_signing_env(args.nsec_file)
-    res = run_nak(
-        ["event"] + relays,
-        stdin_text=json.dumps(unsigned, ensure_ascii=False) + "\n",
-        timeout=args.timeout,
-        env=env,
-    )
-    if res.returncode != 0:
-        _err(res.stderr.strip() or f"nak event exited {res.returncode}", code=1)
-    if args.json:
-        signed_events = parse_jsonl_events(res.stdout)
-        print(
-            json.dumps(
-                {
-                    "ok": True,
-                    "published_to": relays,
-                    "event": signed_events[0] if signed_events else unsigned,
-                    "stderr": res.stderr.strip(),
-                },
-                indent=1,
-            )
-        )
-    else:
-        if res.stdout.strip():
-            print(res.stdout.strip())
-        if res.stderr.strip():
-            print(res.stderr.strip(), file=sys.stderr)
-
-
-def cmd_readback(args):
-    relays = parse_relays(args.relays)
-    if not relays:
-        _err("--relays requires at least one relay", code=2)
-    ids = [i.strip().lower() for i in args.ids if i.strip()]
-    if not ids:
-        _err("at least one event id is required", code=2)
-    results = {}
-    all_found = True
-    for relay in relays:
-        nak_args = ["req"]
-        for eid in ids:
-            nak_args.extend(["-i", eid])
-        nak_args.append(relay)
-        res = run_nak(nak_args, timeout=args.timeout, exit_on_timeout=False)
-        found_ids = {e["id"].lower() for e in parse_jsonl_events(res.stdout)}
-        per_id = {eid: (eid in found_ids) for eid in ids}
-        results[relay] = per_id
-        if not all(per_id.values()):
-            all_found = False
-
-    if args.json:
-        print(json.dumps({"all_found": all_found, "results": results}, indent=1))
-    else:
-        for relay, per_id in results.items():
-            for eid, ok in per_id.items():
-                status = "FOUND" if ok else "MISSING"
-                print(f"{status} {eid[:12]} {relay}")
-    if not all_found:
-        sys.exit(1)
-
-
-def cmd_relay_list(args):
-    relays = parse_relays(args.relays) or DEFAULT_RELAYS
-    if not args.add and not args.remove:
-        if not args.pubkey:
-            _err("provide --pubkey to inspect a kind-10002 relay list", code=2)
-        try:
-            author = npub_to_hex(args.pubkey)
-        except ValueError as e:
-            _err(f"invalid pubkey: {e}", code=2)
-        res = run_nak(["req", "-k", "10002", "-a", author, "-l", "5"] + relays, timeout=args.timeout)
-        events = parse_jsonl_events(res.stdout)
-        if not events:
-            _err("no kind-10002 relay list found", code=1)
-        latest = max(events, key=lambda e: int(e.get("created_at", 0)))
-        entries = [
-            {"url": t[1], "marker": t[2] if len(t) > 2 else "both"}
-            for t in latest.get("tags", [])
-            if len(t) >= 2 and t[0] == "r"
-        ]
-        if args.json:
-            print(json.dumps({"pubkey": author, "created_at": latest["created_at"], "relays": entries}, indent=1))
-        else:
-            for item in entries:
-                print(f"{item['url']} ({item['marker']})")
-        return
-
-    if not args.pubkey:
-        _err("--pubkey is required when editing a relay list", code=2)
-    try:
-        author = npub_to_hex(args.pubkey)
-    except ValueError as e:
-        _err(f"invalid pubkey: {e}", code=2)
-    if args.dry_run and not args.relays:
-        events = []
-    else:
-        res = run_nak(["req", "-k", "10002", "-a", author, "-l", "5"] + relays, timeout=args.timeout)
-        events = parse_jsonl_events(res.stdout)
-    existing_tags = []
-    if events:
-        latest = max(events, key=lambda e: int(e.get("created_at", 0)))
-        existing_tags = latest.get("tags", [])
-    tags = _merge_relay_list_tags(existing_tags, add_specs=args.add, remove_urls=args.remove)
-    unsigned = {"kind": 10002, "created_at": int(time.time()), "tags": tags, "content": ""}
-    publish_relays = parse_relays(args.publish_to)
-    if args.dry_run:
-        plan = {"dry_run": True, "event": unsigned, "publish_to": publish_relays}
-        if args.json:
-            print(json.dumps(plan, indent=1))
-        else:
-            print(json.dumps(unsigned, ensure_ascii=False, indent=2))
-            print(
-                f"[dry-run] would sign kind-10002 and publish to "
-                f"{', '.join(publish_relays) if publish_relays else '(local sign only)'}",
-                file=sys.stderr,
-            )
-        return
-    env = load_signing_env(args.nsec_file)
-    res = run_nak(
-        ["event"] + publish_relays,
-        stdin_text=json.dumps(unsigned, ensure_ascii=False) + "\n",
-        timeout=args.timeout,
-        env=env,
-    )
-    if res.returncode != 0:
-        _err(res.stderr.strip() or f"nak event exited {res.returncode}", code=1)
-    if args.json:
-        signed_events = parse_jsonl_events(res.stdout)
-        print(
-            json.dumps(
-                {
-                    "ok": True,
-                    "published_to": publish_relays,
-                    "event": signed_events[0] if signed_events else unsigned,
-                    "stderr": res.stderr.strip(),
-                },
-                indent=1,
-            )
-        )
-    elif res.stdout.strip():
-        print(res.stdout.strip())
-
-
-def _probe_one_nip11(url, timeout=15):
-    http_url = url.replace("wss://", "https://", 1).replace("ws://", "http://", 1)
-    if not http_url.startswith(("http://", "https://")):
-        http_url = "https://" + http_url
-    try:
-        req = urllib.request.Request(
-            http_url,
-            headers={"Accept": "application/nostr+json", "User-Agent": UA},
-        )
-        with urllib.request.urlopen(req, timeout=timeout, context=SSL_CONTEXT) as r:
-            body = r.read(1_000_000).decode("utf-8", "replace")
-        try:
-            doc = json.loads(body)
-        except json.JSONDecodeError:
-            return url, {"bucket": "BLOCKED/SPA", "error": "non-JSON body"}
-        if not isinstance(doc, dict):
-            return url, {"bucket": "BLOCKED/SPA", "error": "unexpected JSON type"}
-        if "software" not in doc:
-            return url, {
-                "bucket": "NO SOFTWARE FIELD",
-                "name": doc.get("name"),
-                "version": doc.get("version"),
-            }
-        return url, {
-            "bucket": "OK",
-            "name": doc.get("name"),
-            "software": doc.get("software"),
-            "version": doc.get("version"),
-            "supported_nips": doc.get("supported_nips", []),
-        }
-    except urllib.error.HTTPError as e:
-        bucket = "HTTP-5xx" if 500 <= e.code < 600 else "BLOCKED/SPA"
-        return url, {"bucket": bucket, "error": f"HTTP {e.code}"}
-    except urllib.error.URLError as e:
-        reason = str(e.reason)
-        if isinstance(e.reason, socket.gaierror) or "nodename" in reason.lower():
-            return url, {"bucket": "DEAD-DNS", "error": reason}
-        if "timed out" in reason.lower():
-            return url, {"bucket": "NIP-11 TIMEOUT", "error": reason}
-        return url, {"bucket": "ERROR", "error": reason}
-    except TimeoutError:
-        return url, {"bucket": "NIP-11 TIMEOUT", "error": "timeout"}
-    except Exception as e:
-        return url, {"bucket": "ERROR", "error": f"{e.__class__.__name__}: {e}"}
-
-
-def cmd_probe_nip11(args):
-    relays = parse_relays(args.relays)
-    if not relays:
-        _err("provide at least one relay URL", code=2)
-    results = {}
-    with concurrent.futures.ThreadPoolExecutor(max_workers=min(10, len(relays))) as ex:
-        for url, info in ex.map(lambda u: _probe_one_nip11(u, timeout=args.timeout), relays):
-            results[url] = info
-    if args.json:
-        print(json.dumps(results, indent=1))
-    else:
-        for url, info in results.items():
-            if info["bucket"] == "OK":
-                print(f"OK  {url}  {info.get('software')} {info.get('version') or ''}".strip())
-            else:
-                print(f"{info['bucket']}  {url}  ({info.get('error', '')})")
-
-
-def cmd_probe_health(args):
-    relays = parse_relays(args.relays)
-    if not relays:
-        _err("provide at least one relay URL", code=2)
-    results = {}
-    for relay in relays:
-        t0 = time.monotonic()
-        res = run_nak(
-            ["req", "-k", str(args.kind), "-l", "1", relay],
-            timeout=args.timeout,
-            exit_on_timeout=False,
-        )
-        ms = int((time.monotonic() - t0) * 1000)
-        events = parse_jsonl_events(res.stdout)
-        stderr = (res.stderr or "").strip()
-        if res.returncode == 0 and (events or "CLOSED" not in stderr.upper()):
-            status = "OK"
-        elif "auth" in stderr.lower() or "restricted" in stderr.lower():
-            status = "RESTRICTED"
-        else:
-            status = "FAIL"
-        results[relay] = {
-            "status": status,
-            "events": len(events),
-            "ms": ms,
-            "note": stderr[:160],
-        }
-    if args.json:
-        print(json.dumps(results, indent=1))
-    else:
-        for relay, info in results.items():
-            print(f"{info['status']:<10} {info['ms']:>5}ms  events={info['events']}  {relay}")
-
-
-def cmd_crawl(args):
-    relay_file = args.relays_file or DEFAULT_CRAWL_RELAYS
-    relays = parse_relays(args.relay)
-    if not relays:
-        try:
-            with open(relay_file, encoding="utf-8") as fh:
-                relays = [
-                    line.strip()
-                    for line in fh
-                    if line.strip() and not line.startswith("#")
-                ]
-        except OSError as e:
-            _err(f"cannot read relay list {relay_file}: {e.strerror or e}", code=2)
-
-    seen = {}
-    for relay in relays:
-        res = run_nak(
-            ["req", "-k", "30617", "--paginate", "-l", str(args.limit), relay],
-            timeout=args.timeout,
-            exit_on_timeout=False,
-        )
-        n = 0
-        for ev in parse_jsonl_events(res.stdout):
-            if ev.get("kind") != 30617:
-                continue
-            tags = ev.get("tags", [])
-            name = ""
-            for key in ("name", "d"):
-                for t in tags:
-                    if len(t) > 1 and t[0] == key and t[1]:
-                        name = t[1]
-                        break
-                if name:
-                    break
-            key = (ev.get("pubkey", ""), (name or "?").lower())
-            if key not in seen or int(ev.get("created_at", 0)) > int(seen[key].get("created_at", 0)):
-                seen[key] = ev
-            n += 1
-        print(f"[crawl: {relay} -> {n} events]", file=sys.stderr)
-
-    rows = sorted(seen.values(), key=lambda e: (-int(e.get("created_at", 0)), e.get("id", "")))
-    if args.out:
-        with open(args.out, "w", encoding="utf-8") as fh:
-            for ev in rows:
-                fh.write(json.dumps(ev, ensure_ascii=False) + "\n")
-    if args.json:
-        print(json.dumps({"unique": len(rows), "out": args.out}, indent=1))
-    else:
-        print(f"Crawled {len(rows)} unique kind-30617 announcements" + (f" -> {args.out}" if args.out else ""))
-
-
-def verify_jsonl_file(path, per_spot=10):
-    size = os.path.getsize(path)
-    raw_lines = []
-    with open(path, "rb") as fh:
-        for _ in range(per_spot):
-            line = fh.readline()
-            if not line:
-                break
-            raw_lines.append(line)
-        if size > 0:
-            for frac in (0.25, 0.5, 0.75):
-                fh.seek(int(size * frac))
-                fh.readline()
-                for _ in range(per_spot):
-                    line = fh.readline()
-                    if not line:
-                        break
-                    raw_lines.append(line)
-    checked = 0
-    bad = 0
-    for raw in raw_lines:
-        text = raw.decode("utf-8", "replace").strip()
-        if not text.startswith("{"):
-            continue
-        try:
-            ev = json.loads(text)
-        except json.JSONDecodeError:
-            bad += 1
-            continue
-        if not all(k in ev for k in ("id", "pubkey", "created_at", "kind", "tags", "content")):
-            continue
-        checked += 1
-        if compute_event_id(ev) != ev["id"]:
-            bad += 1
-    return checked, bad
-
-
-def cmd_verify_ids(args):
-    if not os.path.isfile(args.file):
-        _err(f"file not found: {args.file}", code=2)
-    checked, bad = verify_jsonl_file(args.file, per_spot=args.samples)
-    if args.json:
-        print(json.dumps({"file": args.file, "checked": checked, "bad": bad, "ok": bad == 0}))
-    else:
-        print(f"checked={checked} bad={bad} ({'OK' if bad == 0 else 'MISMATCH'})")
-    if bad > 0:
-        sys.exit(1)
-
-
-def _merge_relay_list_tags(existing_tags, add_specs=None, remove_urls=None):
-    r_tags = []
-    other_tags = []
-    for t in existing_tags or []:
-        if len(t) >= 2 and t[0] == "r":
-            r_tags.append(list(t))
-        else:
-            other_tags.append(list(t))
-
-    drop_set = {_normalize_relay_url(u) for u in (remove_urls or [])}
-    r_tags = [t for t in r_tags if _normalize_relay_url(t[1]) not in drop_set]
-    for spec in add_specs or []:
-        parts = [p.strip() for p in spec.split(";", 1)]
-        url = parts[0]
-        marker = parts[1] if len(parts) > 1 and parts[1] else None
-        norm_url = _normalize_relay_url(url)
-        r_tags = [t for t in r_tags if _normalize_relay_url(t[1]) != norm_url]
-        r_tags.append(["r", url, marker] if marker else ["r", url])
-    return other_tags + r_tags
-
-
-def _validate_blossom_verify_url(verify_url, server):
-    srv = urllib.parse.urlsplit(server.rstrip("/"))
-    got = urllib.parse.urlsplit(verify_url)
-    if got.scheme != "https":
-        raise ValueError(f"refusing non-https verify URL scheme: {got.scheme!r}")
-    if not got.netloc or got.netloc.lower() != srv.netloc.lower():
-        raise ValueError(
-            f"refusing cross-host verify URL: {got.netloc!r} != {srv.netloc!r}"
-        )
-    return verify_url
-
-
-def cmd_blossom_upload(args):
-    if not os.path.isfile(args.file):
-        _err(f"file not found: {args.file}", code=2)
-    server = args.server.rstrip("/")
-    srv_parsed = urllib.parse.urlsplit(server)
-    if srv_parsed.scheme != "https" or not srv_parsed.netloc:
-        _err(f"Blossom server must be an https:// URL (got {args.server!r})", code=2)
-    with open(args.file, "rb") as fh:
-        blob = fh.read()
-    digest = hashlib.sha256(blob).hexdigest()
-    if args.dry_run:
-        plan = {
-            "dry_run": True,
-            "method": "PUT",
-            "url": f"{server}/upload",
-            "sha256": digest,
-            "bytes": len(blob),
-            "verify_url": f"{server}/{digest}",
-        }
-        if args.json:
-            print(json.dumps(plan, indent=1))
-        else:
-            print(f"[dry-run] would PUT {len(blob)} bytes (sha256={digest}) to {server}/upload")
-        return
-
-    exp = str(int(time.time()) + 3600)
-    env = load_signing_env(args.nsec_file)
-
-    res = run_nak(
-        [
-            "event",
-            "-k",
-            "24242",
-            "-c",
-            f"Upload {os.path.basename(args.file)}",
-            "-t",
-            "t=upload",
-            "-t",
-            f"x={digest}",
-            "-t",
-            f"expiration={exp}",
-        ],
-        timeout=30,
-        env=env,
-    )
-    if res.returncode != 0 or not res.stdout.strip():
-        _err(res.stderr.strip() or "failed to sign kind-24242 auth event", code=1)
-    # Standard base64 WITH '=' padding (BUD-11 servers reject unpadded base64url).
-    token = base64.b64encode(res.stdout.strip().encode("utf-8")).decode("ascii")
-
-    req = urllib.request.Request(
-        f"{server}/upload",
-        data=blob,
-        method="PUT",
-        headers={
-            "Authorization": f"Nostr {token}",
-            "Content-Type": "application/octet-stream",
-            "User-Agent": UA,
-        },
-    )
-    try:
-        with urllib.request.urlopen(req, timeout=args.timeout, context=SSL_CONTEXT) as r:
-            body = json.loads(r.read(1_000_000).decode("utf-8"))
-    except Exception as e:
-        _err(f"upload failed: {e}", code=1)
-
-    if body.get("sha256") != digest:
-        _err(f"server sha256 mismatch: expected {digest}, got {body.get('sha256')}", code=1)
-
-    raw_verify_url = body.get("url") or f"{server}/{digest}"
-    try:
-        verify_url = _validate_blossom_verify_url(raw_verify_url, server)
-    except ValueError as e:
-        _err(f"unsafe verify URL from server: {e}", code=1)
-
-    max_verify_bytes = len(blob) + 1
-    try:
-        vreq = urllib.request.Request(verify_url, headers={"User-Agent": UA})
-        with urllib.request.urlopen(vreq, timeout=args.timeout, context=SSL_CONTEXT) as vr:
-            h = hashlib.sha256()
-            read_total = 0
-            while True:
-                chunk = vr.read(1 << 20)
-                if not chunk:
-                    break
-                read_total += len(chunk)
-                if read_total > max_verify_bytes:
-                    _err(
-                        f"round-trip GET response exceeded uploaded size ({len(blob)} bytes)",
-                        code=1,
-                    )
-                h.update(chunk)
-            got_hash = h.hexdigest()
-    except Exception as e:
-        _err(f"round-trip GET verification failed: {e}", code=1)
-
-    if got_hash != digest:
-        _err(f"round-trip hash mismatch: {digest} vs {got_hash}", code=1)
-
-    if args.json:
-        print(json.dumps({"sha256": digest, "url": verify_url, "verified": True}, indent=1))
-    else:
-        print(verify_url)
-
-
 # ---------- watch (hybrid stream / --once poller) ----------
 
 
@@ -1219,6 +568,9 @@ def load_seen_ids(path, now=None):
 
 def save_seen_ids(path, seen, now=None, max_entries=MAX_SEEN_IDS):
     now = int(time.time()) if now is None else int(now)
+    # Keep what another watch saved; shortcut: no lock, add one if two runs must save at the same instant
+    for k, v in load_seen_ids(path, now).items():
+        seen.setdefault(k, v)
     cutoff = now - SEEN_TTL_SECONDS
     for k in [k for k, v in seen.items() if int(v) < cutoff]:
         del seen[k]
@@ -1360,6 +712,10 @@ def unwrap_gift_wrap(wrap_ev, env, timeout=20):
         env=env,
         exit_on_timeout=False,
     )
+    # A remote signer can refuse a good wrap, so its failures never prove the wrap is bad
+    remote = env.get("NOSTR_SECRET_KEY", "").startswith("bunker://")
+    if res.returncode == 124 or (remote and res.returncode != 0):
+        raise ConnectionError(res.stderr.strip())
     if res.returncode != 0 or not res.stdout.strip():
         _debug(f"gift unwrap failed for {wrap_ev.get('id', '?')}: {res.stderr.strip()}")
         return None
@@ -1367,22 +723,28 @@ def unwrap_gift_wrap(wrap_ev, env, timeout=20):
     return events[0] if events else None
 
 
-def resolve_dm_relays(pubkey_hex, fallback_relays, timeout=20):
+def resolve_dm_relays(pubkey_hex, fallback_relays, env, timeout=20):
     res = run_nak(
-        ["req", "-k", "10050", "-a", pubkey_hex, "-l", "1"] + list(fallback_relays),
+        ["req", "--auth", "-k", "10050", "-a", pubkey_hex, "-l", "1"] + list(fallback_relays),
         timeout=timeout,
+        env=env,
         exit_on_timeout=False,
     )
+    # No answer is not the same as no list: the fallback relays would be the wrong inbox
+    if res.returncode != 0:
+        raise ConnectionError(f"DM relay lookup failed: {res.stderr.strip()}")
     relays = []
-    if res.returncode == 0:
-        events = parse_jsonl_events(res.stdout)
-        if events:
-            latest = max(events, key=lambda e: e.get("created_at", 0))
-            for tag in latest.get("tags", []):
-                if isinstance(tag, list) and len(tag) >= 2 and tag[0] == "relay":
-                    url = _normalize_relay_url(tag[1])
-                    if url.startswith(("ws://", "wss://")) and url not in relays:
-                        relays.append(url)
+    events = parse_jsonl_events(res.stdout)
+    if events:
+        latest = max(events, key=lambda e: e.get("created_at", 0))
+        for tag in latest.get("tags", []):
+            if isinstance(tag, list) and len(tag) >= 2 and tag[0] == "relay":
+                try:
+                    url = _normalize_relay_url(str(tag[1]))
+                except ValueError:
+                    continue
+                if url.startswith(("ws://", "wss://")) and url not in relays:
+                    relays.append(url)
     return relays or list(fallback_relays)
 
 
@@ -1428,6 +790,12 @@ def dispatch_event(payload, on_event_cmd, timeout=120):
 
 
 def _resolve_agent_pubkey(saved, env):
+    # The loaded key wins over identity.json: another identity's DMs would fail to open and be dropped
+    key = (env or {}).get("NOSTR_SECRET_KEY", "")
+    if key and not key.startswith("bunker://"):
+        pub = run_nak(["key", "public"], stdin_text=key + "\n", timeout=15)
+        lines = pub.stdout.split()
+        return lines[0].lower() if pub.returncode == 0 and lines else None
     if saved and saved.get("pubkey"):
         return saved["pubkey"].lower()
     if saved and saved.get("npub"):
@@ -1435,10 +803,6 @@ def _resolve_agent_pubkey(saved, env):
             return npub_to_hex(saved["npub"])
         except ValueError:
             pass
-    if env and env.get("NOSTR_SECRET_KEY"):
-        pub = run_nak(["key", "public"], stdin_text=env["NOSTR_SECRET_KEY"] + "\n", timeout=15)
-        if pub.returncode == 0 and pub.stdout.strip():
-            return pub.stdout.strip().splitlines()[0].strip().lower()
     return None
 
 
@@ -1458,7 +822,8 @@ def _build_notes_nak_args(senders, agent_hex, all_notes, since_ts, relays, strea
 
 
 def _build_dms_nak_args(agent_hex, since_ts, relays, stream):
-    cmd = ["req"]
+    # Inbox relays may serve DMs only to their recipient (NIP-17), so run this with the signing env
+    cmd = ["req", "--auth"]
     if stream:
         cmd.append("--stream")
     cmd += ["-k", "1059", "-p", agent_hex, "-s", str(int(since_ts))]
@@ -1495,6 +860,15 @@ def cmd_watch(args):
         elif args.nsec_file or os.environ.get("NOSTR_SECRET_KEY"):
             sign_env = load_signing_env(args.nsec_file)
 
+    # A bunker's pubkey is only known from identity.json, so another bunker would watch the wrong inbox
+    key = (sign_env or {}).get("NOSTR_SECRET_KEY", "")
+    saved_file = (saved or {}).get("secret_file")
+    if key.startswith("bunker://") and saved_file and key != _read_first_line(saved_file, "saved identity secret"):
+        _err(
+            "this remote signer is not the saved identity's; give it its own XDG_CONFIG_HOME and run "
+            "`nostrctl identity init --bunker-file <0600-path> --npub <npub>` there",
+            code=2,
+        )
     agent_hex = _resolve_agent_pubkey(saved, sign_env)
     if "dms" in kinds and not agent_hex:
         _err("cannot determine agent pubkey for DM watching; run `nostrctl identity init`", code=2)
@@ -1506,11 +880,12 @@ def cmd_watch(args):
         )
 
     notes_relays = parse_relays(args.relay) or list(DEFAULT_RELAYS)
-    dm_relays = (
-        parse_relays(args.dm_relay)
-        if args.dm_relay
-        else (resolve_dm_relays(agent_hex, notes_relays) if ("dms" in kinds and not args.dry_run) else list(notes_relays))
-    )
+    dm_relays = parse_relays(args.dm_relay) or list(notes_relays)
+    if "dms" in kinds and not args.dm_relay and not args.dry_run:
+        try:
+            dm_relays = resolve_dm_relays(agent_hex, notes_relays, sign_env)
+        except ConnectionError as e:
+            _err(f"{e}; start watch again once the relays answer, or pass --dm-relay")
     seen_path = args.state_file or _watch_seen_path()
     now_ts = int(time.time())
     stream = not args.once
@@ -1539,10 +914,12 @@ def cmd_watch(args):
     seen = load_seen_ids(seen_path, now=now_ts)
     nak_bin = find_nak()
 
-    # Cold-start: seed existing 3-day DM wraps without triggering callbacks unless --backfill
+    # Cold-start: seed existing DM wraps without triggering callbacks unless --backfill
     if first_run and not args.backfill and "dms" in kinds:
         seed_args = _build_dms_nak_args(agent_hex, now_ts - DM_LOOKBACK_SECONDS, dm_relays, stream=False)
-        res = run_nak(seed_args, timeout=30, exit_on_timeout=False)
+        res = run_nak(seed_args, timeout=30, env=sign_env, exit_on_timeout=False)
+        if res.returncode != 0:
+            _err("could not read the waiting DMs to skip them; start watch again once the relays answer")
         for ev in parse_jsonl_events(res.stdout):
             seen[ev["id"]] = now_ts
         save_seen_ids(seen_path, seen)
@@ -1577,9 +954,10 @@ def cmd_watch(args):
                     cmd,
                     stdin=subprocess.DEVNULL,
                     stdout=subprocess.PIPE,
-                    stderr=None if DEBUG else subprocess.DEVNULL,
+                    stderr=subprocess.PIPE if DEBUG else subprocess.DEVNULL,
                     text=True,
                     bufsize=1,
+                    env=sign_env,
                 )
             except OSError as e:
                 print(f"[nostrctl: watch {source_type} failed to spawn nak: {e}]", file=sys.stderr)
@@ -1591,6 +969,12 @@ def cmd_watch(args):
 
             with procs_lock:
                 active_procs.append(proc)
+            log_thread = threading.Thread(target=_debug_lines, args=(proc.stderr or [],), daemon=True)
+            log_thread.start()
+            reconnect = threading.Timer(RECONNECT_SECONDS, proc.terminate)
+            reconnect.daemon = True
+            if stream:
+                reconnect.start()
             try:
                 assert proc.stdout is not None
                 for raw_line in proc.stdout:
@@ -1610,6 +994,8 @@ def cmd_watch(args):
             except subprocess.TimeoutExpired:
                 proc.kill()
             finally:
+                reconnect.cancel()
+                log_thread.join(timeout=5)
                 with procs_lock:
                     if proc in active_procs:
                         active_procs.remove(proc)
@@ -1623,7 +1009,7 @@ def cmd_watch(args):
         ev_queue.put(("__done__", source_type))
 
     threads = []
-    last_note_ts = [(now_ts - DM_LOOKBACK_SECONDS) if args.backfill else now_ts]
+    notes_since = (now_ts - LOOKBACK_SECONDS) if args.backfill else now_ts
     dm_relay_cache = {}
     dm_history = {}
     rate_buckets = {}
@@ -1633,7 +1019,12 @@ def cmd_watch(args):
             args=(
                 "note",
                 lambda: _build_notes_nak_args(
-                    senders, agent_hex, args.all_notes, last_note_ts[0], notes_relays, stream
+                    senders,
+                    agent_hex,
+                    args.all_notes,
+                    max(notes_since, int(time.time()) - LOOKBACK_SECONDS),
+                    notes_relays,
+                    stream,
                 ),
             ),
             daemon=True,
@@ -1673,7 +1064,14 @@ def cmd_watch(args):
 
             now_ev = int(time.time())
             if source_type == "dm":
-                rumor = unwrap_gift_wrap(ev, sign_env)
+                try:
+                    rumor = unwrap_gift_wrap(ev, sign_env)
+                except ConnectionError as e:
+                    print(
+                        f"[nostrctl: signer failed on {outer_id}: {e}; left unseen, retry with --backfill]",
+                        file=sys.stderr,
+                    )
+                    continue
                 if not rumor:
                     seen[outer_id] = now_ev
                     save_seen_ids(seen_path, seen)
@@ -1687,9 +1085,15 @@ def cmd_watch(args):
                 if cached and (now_ev - cached[1]) < 3600:
                     reply_relays = cached[0]
                 else:
-                    reply_relays = resolve_dm_relays(rumor["pubkey"], dm_relays)
-                    dm_relay_cache[rumor["pubkey"]] = (reply_relays, now_ev)
-                peer_hist = list(dm_history.get(rumor["pubkey"], []))
+                    try:
+                        lookup_relays = list(dict.fromkeys(notes_relays + dm_relays))
+                        reply_relays = resolve_dm_relays(rumor["pubkey"], lookup_relays, sign_env)
+                        dm_relay_cache[rumor["pubkey"]] = (reply_relays, now_ev)
+                    except ConnectionError as e:
+                        _debug(e)
+                        reply_relays = dm_relays
+                # A retried DM is already in the history
+                peer_hist = [h for h in dm_history.get(rumor["pubkey"], []) if h["id"] != rumor["id"]]
                 payload = normalize_watch_event(
                     rumor,
                     "dm",
@@ -1705,14 +1109,12 @@ def cmd_watch(args):
                     "created_at": payload["created_at"],
                     "content": payload["content"],
                 }
-                dm_history[rumor["pubkey"]] = (peer_hist + [hist_entry])[-MAX_THREAD_CONTEXT:]
+                peer_hist = sorted(peer_hist + [hist_entry], key=lambda h: h["created_at"])
+                dm_history[rumor["pubkey"]] = peer_hist[-MAX_THREAD_CONTEXT:]
             else:
                 trust = classify_sender(ev.get("pubkey"), op_hex, allow_hex, agent_hex=agent_hex)
                 if not trust:
                     continue
-                ev_ts = int(ev.get("created_at", 0))
-                if ev_ts > last_note_ts[0]:
-                    last_note_ts[0] = ev_ts
                 root_id, ancestor_ids = extract_thread_e_tags(ev.get("tags", []))
                 thread_ctx = fetch_note_thread(ancestor_ids, notes_relays)
                 payload = normalize_watch_event(
@@ -1724,9 +1126,13 @@ def cmd_watch(args):
                     root_id=root_id,
                 )
 
+            if args.nsec_file:
+                payload["reply_hint"]["nsec_file"] = os.path.abspath(args.nsec_file)
+
             if not _check_rate_limit(rate_buckets, payload["pubkey"], args.rate_limit, now_ev):
-                seen[outer_id] = now_ev
-                save_seen_ids(seen_path, seen, now=now_ev)
+                if not args.ack_on_success:
+                    seen[outer_id] = now_ev
+                    save_seen_ids(seen_path, seen, now=now_ev)
                 print(
                     f"[nostrctl: rate-limited {payload['trust']} {payload['npub']} "
                     f"({args.rate_limit}/min); skipped {outer_id}]",
@@ -1762,12 +1168,19 @@ def cmd_reply(args):
     relays = parse_relays(args.relay)
     if not relays:
         if args.mode == "nip17" and not args.dry_run:
-            relays = resolve_dm_relays(to_hex, DEFAULT_RELAYS)
+            try:
+                relays = resolve_dm_relays(to_hex, DEFAULT_RELAYS, sign_env)
+            except ConnectionError as e:
+                _err(f"{e}; nothing was sent, try again or pass --relay")
         else:
             relays = list(DEFAULT_RELAYS)
 
     if args.mode == "note" and not args.reply_to:
         _err("--reply-to <event-id> is required for --mode note", code=2)
+    if args.mode == "note":
+        for ev_id in filter(None, (args.reply_to, args.root)):
+            if not re.fullmatch(r"[0-9a-fA-F]{64}", ev_id):
+                _err(f"event id must be 64 hex characters, got {ev_id!r}; convert it with `nak decode`", code=2)
 
     if args.dry_run:
         plan = {
@@ -1815,13 +1228,19 @@ def cmd_reply(args):
             _err(pub.stderr.strip() or "failed to publish NIP-17 gift wrap", code=1)
         result = {"mode": "nip17", "id": wrapped_ev["id"], "to": to_hex, "relays": relays}
     else:
-        ev_args = ["event", "-k", "1"]
-        if args.root and args.root.lower() != args.reply_to.lower():
-            ev_args += ["-t", f"e={args.root.lower()};;root", "-t", f"e={args.reply_to.lower()};;reply"]
+        reply_to = args.reply_to.lower()
+        if args.root and args.root.lower() != reply_to:
+            tags = [["e", args.root.lower(), "", "root"], ["e", reply_to, "", "reply"]]
         else:
-            ev_args += ["-t", f"e={args.reply_to.lower()};;root"]
-        ev_args += ["-p", to_hex, "-c", message, "--auth"] + relays
-        pub = run_nak(ev_args, timeout=args.timeout, env=sign_env)
+            tags = [["e", reply_to, "", "root"]]
+        # On stdin, because `nak event -c` publishes the named file when the text starts with "@"
+        note = {"kind": 1, "created_at": int(time.time()), "tags": tags + [["p", to_hex]], "content": message}
+        pub = run_nak(
+            ["event", "--auth"] + relays,
+            stdin_text=json.dumps(note, ensure_ascii=False) + "\n",
+            timeout=args.timeout,
+            env=sign_env,
+        )
         if pub.returncode != 0:
             _err(pub.stderr.strip() or "failed to publish kind-1 reply", code=1)
         published = parse_jsonl_events(pub.stdout)
@@ -1841,186 +1260,13 @@ def cmd_reply(args):
         print(f"sent {result['mode']} reply id={result['id']} relays={','.join(relays)}")
 
 
-# ---------- NIP-34 git verification ----------
-
-
-def parse_repo_atag(atag):
-    raw = (atag or "").strip()
-    parts = raw.split(":", 2)
-    if len(parts) != 3 or parts[0] != "30617" or not parts[2]:
-        raise ValueError("repo coordinate must be 30617:<owner-hex-or-npub>:<repo>")
-    owner_hex = npub_to_hex(parts[1])
-    repo_id = parts[2]
-    return owner_hex, repo_id, f"30617:{owner_hex}:{repo_id}"
-
-
-def repo_viewer_urls(owner_hex, repo_id):
-    npub = hex_to_npub(owner_hex)
-    quoted = urllib.parse.quote(repo_id, safe="")
-    return {
-        "gitano": f"{GITANO_NSITE_BASE}/{npub}/{quoted}",
-        "gitworkshop": f"https://gitworkshop.dev/{npub}/{quoted}",
-        "viewsource": f"https://viewsource.win/{npub}/{quoted}",
-    }
-
-
-def extract_repo_meta(event):
-    tags = event.get("tags", []) if isinstance(event, dict) else []
-    relays = []
-    clones = []
-    euc = ""
-    for t in tags:
-        if not isinstance(t, list) or len(t) < 2:
-            continue
-        k = t[0]
-        if k == "relays":
-            for r in t[1:]:
-                if isinstance(r, str) and r.strip():
-                    norm = _normalize_relay_url(r)
-                    if norm.startswith(("ws://", "wss://")) and norm not in relays:
-                        relays.append(norm)
-        elif k == "clone":
-            for c in t[1:]:
-                if isinstance(c, str) and c.strip() and c.strip() not in clones:
-                    clones.append(c.strip())
-        elif k == "r" and len(t) >= 3 and t[2] == "euc" and not euc:
-            euc = t[1]
-    return {"relays": relays, "clones": clones, "euc": euc}
-
-
-def parse_git_ls_remote(stdout):
-    refs = {}
-    for line in (stdout or "").splitlines():
-        parts = line.strip().split("\t", 1)
-        if len(parts) != 2:
-            continue
-        sha, ref = parts[0].strip(), parts[1].strip()
-        if ref.endswith("^{}"):
-            continue
-        refs[ref] = sha
-    return refs
-
-
-def compare_repo_state(state_event, remote_refs):
-    expected = {}
-    for t in (state_event or {}).get("tags", []):
-        if not isinstance(t, list) or len(t) < 2:
-            continue
-        ref, val = t[0], t[1]
-        if ref.startswith("refs/") and not ref.endswith("^{}"):
-            expected[ref] = val
-    missing = []
-    mismatched = []
-    for ref, sha in sorted(expected.items()):
-        actual = remote_refs.get(ref)
-        if actual is None:
-            missing.append({"ref": ref, "expected": sha})
-        elif actual != sha:
-            mismatched.append({"ref": ref, "expected": sha, "actual": actual})
-    extra = sorted(r for r in remote_refs if r.startswith("refs/") and r not in expected)
-    return {
-        "in_sync": bool(expected) and not missing and not mismatched,
-        "expected_count": len(expected),
-        "missing": missing,
-        "mismatched": mismatched,
-        "extra": extra,
-    }
-
-
-def _fetch_latest_repo_event(kind, owner_hex, repo_id, relays, timeout=45):
-    res = run_nak(
-        ["req", "-k", str(kind), "-a", owner_hex, "-d", repo_id, "-l", "20"] + relays,
-        timeout=timeout,
-        exit_on_timeout=False,
-    )
-    events = [ev for ev in parse_jsonl_events(res.stdout) if ev.get("kind") == kind]
-    if not events:
-        return None
-    events.sort(key=lambda e: (int(e.get("created_at", 0)), e.get("id", "")), reverse=True)
-    return events[0]
-
-
-def cmd_git_verify(args):
-    try:
-        owner_hex, repo_id, canonical_atag = parse_repo_atag(args.repo)
-    except ValueError as e:
-        _err(str(e), code=2)
-
-    relays = parse_relays(args.relay)
-    seed_relays = relays or list(DEFAULT_GRASP_RELAYS)
-    repo_ev = _fetch_latest_repo_event(30617, owner_hex, repo_id, seed_relays, timeout=args.timeout)
-    if not repo_ev:
-        _err(f"kind-30617 announcement not found for {canonical_atag}", code=1)
-    meta = extract_repo_meta(repo_ev)
-    state_relays = relays or meta["relays"] or seed_relays
-    state_ev = _fetch_latest_repo_event(30618, owner_hex, repo_id, state_relays, timeout=args.timeout)
-    if not state_ev:
-        _err(f"kind-30618 state event not found for {canonical_atag}", code=1)
-
-    http_clones = [c for c in meta["clones"] if c.startswith(("https://", "http://"))]
-    git_bin = shutil.which("git")
-    if not git_bin:
-        _err("git not found on PATH", code=2)
-
-    servers = []
-    all_ok = bool(http_clones)
-    for url in http_clones:
-        try:
-            proc = subprocess.run(
-                [git_bin, "ls-remote", url],
-                stdin=subprocess.DEVNULL,
-                capture_output=True,
-                text=True,
-                timeout=args.timeout,
-            )
-            if proc.returncode != 0:
-                servers.append({"url": url, "in_sync": False, "error": proc.stderr.strip() or f"exit {proc.returncode}"})
-                all_ok = False
-                continue
-            diff = compare_repo_state(state_ev, parse_git_ls_remote(proc.stdout))
-            servers.append({"url": url, **diff})
-            if not diff["in_sync"]:
-                all_ok = False
-        except subprocess.TimeoutExpired:
-            servers.append({"url": url, "in_sync": False, "error": f"timed out after {args.timeout}s"})
-            all_ok = False
-
-    viewers = repo_viewer_urls(owner_hex, repo_id)
-    result = {
-        "repo": canonical_atag,
-        "euc": meta["euc"],
-        "relays": state_relays,
-        "state_event_id": state_ev.get("id"),
-        "ok": all_ok,
-        "servers": servers,
-        "viewers": viewers,
-    }
-    if args.json:
-        print(json.dumps(result, indent=1))
-    else:
-        for srv in servers:
-            tag = "OK" if srv.get("in_sync") else "DRIFT"
-            detail = srv.get("error") or f"refs={srv.get('expected_count', 0)} missing={len(srv.get('missing', []))} mismatched={len(srv.get('mismatched', []))}"
-            print(f"{tag:<6} {srv['url']}  ({detail})")
-        if not http_clones:
-            print("WARN   no HTTP/GRASP clone URLs announced in kind-30617")
-        print("Viewers:")
-        for name, vurl in viewers.items():
-            print(f"  {name:<12} {vurl}")
-    if not all_ok:
-        sys.exit(1)
-
-
 # ---------- CLI wiring ----------
 
 
 ROOT_EXAMPLES = """Examples:
   nostrctl identity show --json
-  nostrctl hex npub1...
-  nostrctl fetch npub1... --kind 0 --relay wss://relay.primal.net
-  nostrctl readback <event-id> --relays wss://relay.primal.net
-  nostrctl probe nip11 wss://relay.ngit.dev wss://relay.primal.net
-  nostrctl verify-ids events.jsonl
+  nostrctl watch --dry-run
+  nostrctl reply --mode nip17 --to npub1... --message 'hi' --dry-run
 
 Environment:
   NOSTR_SECRET_KEY   Signing key (nsec/hex/bunker://) when --nsec-file is not passed
@@ -2048,77 +1294,10 @@ IDENTITY_INIT_EXAMPLES = """Examples:
 
 WATCH_EXAMPLES = """Examples:
   nostrctl watch --dry-run
-  nostrctl watch --once --backfill
+  nostrctl watch --once --backfill --rate-limit 0
   nostrctl watch --on-event 'python3 skills/nostr/scripts/on_event_conversation.py'
   nostrctl watch --all-notes --kinds notes,dms --relay wss://relay.primal.net
 """
-
-HEX_EXAMPLES = """Examples:
-  nostrctl hex npub180cvv07tjdrrgpa0j7j7tmnyl2yr6yr7l8j4s3evf6u64th6gkwsyjh6w6
-  nostrctl hex 3bf0c63fcb93463407af97a5e5ee64fa883d107ef9e558472c4eb9aaaefa459d --json
-"""
-
-FETCH_EXAMPLES = """Examples:
-  nostrctl fetch npub1... --kind 0 --relay wss://relay.primal.net
-  nostrctl fetch npub1... --kind 1 -n 20 --out notes.jsonl
-  nostrctl fetch npub1... --kind 10002 --auth --nsec-file /path/to/0600.nsec
-"""
-
-REPUBLISH_EXAMPLES = """Examples:
-  nostrctl republish events.jsonl --to wss://relay.ngit.dev --dry-run
-  nostrctl republish events.jsonl --kind 30617 --d myrepo --to wss://gitnostr.com
-"""
-
-PATCH_EXAMPLES = """Examples:
-  nostrctl patch event.jsonl --kind 30617 --d myrepo --set-tag maintainers=<hex> --dry-run --json
-  nostrctl patch event.jsonl --kind 0 --content '{"name":"alice"}' --publish-to wss://relay.primal.net
-"""
-
-READBACK_EXAMPLES = """Examples:
-  nostrctl readback <event-id> --relays wss://relay.primal.net wss://relay.snort.social
-  nostrctl readback <id1> <id2> --relays wss://relay.ngit.dev --json
-"""
-
-RELAY_LIST_EXAMPLES = """Examples:
-  nostrctl relay-list --pubkey npub1... --json
-  nostrctl relay-list --pubkey npub1... --add 'wss://nos.lol;write' --dry-run --json
-"""
-
-PROBE_EXAMPLES = """Examples:
-  nostrctl probe nip11 wss://relay.ngit.dev wss://relay.primal.net
-  nostrctl probe health wss://relay.primal.net --json
-"""
-
-PROBE_NIP11_EXAMPLES = """Examples:
-  nostrctl probe nip11 wss://relay.ngit.dev wss://relay.primal.net
-  nostrctl probe nip11 wss://nos.lol --json
-"""
-
-PROBE_HEALTH_EXAMPLES = """Examples:
-  nostrctl probe health wss://relay.primal.net wss://relay.snort.social
-  nostrctl probe health wss://relay.ngit.dev --kind 30617 --json
-"""
-
-CRAWL_EXAMPLES = """Examples:
-  nostrctl crawl --relay wss://relay.ngit.dev -n 50 --out repos.jsonl
-  nostrctl crawl --relays-file relays.txt --json
-"""
-
-VERIFY_IDS_EXAMPLES = """Examples:
-  nostrctl verify-ids events.jsonl
-  nostrctl verify-ids events.jsonl --samples 25 --json
-"""
-
-BLOSSOM_UPLOAD_EXAMPLES = """Examples:
-  nostrctl blossom-upload ./image.png https://blossom.example.com --dry-run --json
-  nostrctl blossom-upload ./image.png https://blossom.example.com --nsec-file /path/to/0600.nsec
-"""
-
-GIT_VERIFY_EXAMPLES = """Examples:
-  nostrctl git verify 30617:<owner-hex>:<repo>
-  nostrctl git verify 30617:<owner-npub>:<repo> --json
-"""
-
 
 def _add_debug_flag(parser):
     parser.add_argument("--debug", action="store_true", default=argparse.SUPPRESS)
@@ -2215,185 +1394,6 @@ def main(argv=None):
     p.set_defaults(func=cmd_identity_allow)
 
     p = sub.add_parser(
-        "hex",
-        help="convert npub <-> hex (offline stdlib bech32)",
-        epilog=HEX_EXAMPLES,
-        formatter_class=argparse.RawDescriptionHelpFormatter,
-    )
-    p.add_argument("value", help="npub1... or 64-char hex pubkey")
-    p.add_argument("--json", action="store_true")
-    _add_debug_flag(p)
-    p.set_defaults(func=cmd_hex)
-
-    p = sub.add_parser(
-        "fetch",
-        help="fetch author events via nak req (stdin=DEVNULL)",
-        epilog=FETCH_EXAMPLES,
-        formatter_class=argparse.RawDescriptionHelpFormatter,
-    )
-    p.add_argument("pubkey", help="npub or hex pubkey")
-    p.add_argument("--relay", action="append", help="relay URL (repeatable or comma-separated)")
-    p.add_argument("--kind", type=int, action="append", help="event kind (repeatable)")
-    p.add_argument("-n", "--limit", type=int, default=50)
-    p.add_argument("--paginate", action="store_true")
-    p.add_argument("--auth", action="store_true")
-    p.add_argument("--nsec-file", help="path to 0600 key file for --auth queries")
-    p.add_argument("--out", help="write JSONL output to file")
-    p.add_argument("--timeout", type=int, default=60)
-    p.add_argument("--json", action="store_true")
-    _add_debug_flag(p)
-    p.set_defaults(func=cmd_fetch)
-
-    p = sub.add_parser(
-        "republish",
-        help="verbatim rebroadcast signed events via nak event",
-        epilog=REPUBLISH_EXAMPLES,
-        formatter_class=argparse.RawDescriptionHelpFormatter,
-    )
-    p.add_argument("file", help="JSONL file of signed events")
-    p.add_argument("--to", action="append", required=True, help="target relay(s)")
-    p.add_argument("--kind", type=int, help="filter by kind")
-    p.add_argument("--d", help="filter by d-tag")
-    p.add_argument("--timeout", type=int, default=60)
-    p.add_argument("--dry-run", action="store_true", help="preview matching events and relays without publishing")
-    p.add_argument("--json", action="store_true")
-    _add_debug_flag(p)
-    p.set_defaults(func=cmd_republish)
-
-    p = sub.add_parser(
-        "patch",
-        help="update tags on a replaceable event and re-sign via nak",
-        epilog=PATCH_EXAMPLES,
-        formatter_class=argparse.RawDescriptionHelpFormatter,
-    )
-    p.add_argument("file", help="JSONL file containing the current event")
-    p.add_argument("--kind", type=int, required=True)
-    p.add_argument("--d", help="d-tag for addressable events")
-    p.add_argument("--set-tag", action="append", help="replace tag: key=val[,val...]")
-    p.add_argument("--add-tag", action="append", help="append tag: key=val[,val...]")
-    p.add_argument("--content", help="override content string")
-    p.add_argument("--publish-to", action="append", help="target relay(s) (omit for local sign)")
-    p.add_argument("--nsec-file", help="path to 0600 key file for signing")
-    p.add_argument("--timeout", type=int, default=60)
-    p.add_argument("--dry-run", action="store_true", help="preview patched unsigned event without signing/publishing")
-    p.add_argument("--json", action="store_true")
-    _add_debug_flag(p)
-    p.set_defaults(func=cmd_patch)
-
-    p = sub.add_parser(
-        "readback",
-        help="verify event IDs exist on target relays",
-        epilog=READBACK_EXAMPLES,
-        formatter_class=argparse.RawDescriptionHelpFormatter,
-    )
-    p.add_argument("ids", nargs="+", help="64-char hex event ID(s)")
-    p.add_argument(
-        "--relays",
-        nargs="+",
-        action="extend",
-        required=True,
-        help="relay URL(s) (space-, comma-separated, or repeatable)",
-    )
-    p.add_argument("--timeout", type=int, default=45)
-    p.add_argument("--json", action="store_true")
-    _add_debug_flag(p)
-    p.set_defaults(func=cmd_readback)
-
-    p = sub.add_parser(
-        "relay-list",
-        help="inspect or edit NIP-65 kind-10002 relay lists",
-        epilog=RELAY_LIST_EXAMPLES,
-        formatter_class=argparse.RawDescriptionHelpFormatter,
-    )
-    p.add_argument("--pubkey", help="npub or hex pubkey")
-    p.add_argument("--relays", action="append", help="read relay(s)")
-    p.add_argument("--add", action="append", help="add relay: url[;read|write]")
-    p.add_argument("--remove", action="append", help="remove relay URL")
-    p.add_argument("--publish-to", action="append", help="target relay(s) for updated list")
-    p.add_argument("--nsec-file", help="path to 0600 key file for signing")
-    p.add_argument("--timeout", type=int, default=60)
-    p.add_argument("--dry-run", action="store_true", help="preview updated kind-10002 without signing/publishing")
-    p.add_argument("--json", action="store_true")
-    _add_debug_flag(p)
-    p.set_defaults(func=cmd_relay_list)
-
-    probe_p = sub.add_parser(
-        "probe",
-        help="probe relay NIP-11 metadata or live health",
-        epilog=PROBE_EXAMPLES,
-        formatter_class=argparse.RawDescriptionHelpFormatter,
-    )
-    _add_debug_flag(probe_p)
-    probe_sub = probe_p.add_subparsers(dest="probe_cmd", required=True)
-
-    p = probe_sub.add_parser(
-        "nip11",
-        help="HTTP NIP-11 software and failure-bucket probe",
-        epilog=PROBE_NIP11_EXAMPLES,
-        formatter_class=argparse.RawDescriptionHelpFormatter,
-    )
-    p.add_argument("relays", nargs="+", help="relay URL(s) or hostnames")
-    p.add_argument("--timeout", type=int, default=15)
-    p.add_argument("--json", action="store_true")
-    _add_debug_flag(p)
-    p.set_defaults(func=cmd_probe_nip11)
-
-    p = probe_sub.add_parser(
-        "health",
-        help="live nak req -l 1 relay reachability check",
-        epilog=PROBE_HEALTH_EXAMPLES,
-        formatter_class=argparse.RawDescriptionHelpFormatter,
-    )
-    p.add_argument("relays", nargs="+", help="relay URL(s)")
-    p.add_argument("--kind", type=int, default=1)
-    p.add_argument("--timeout", type=int, default=20)
-    p.add_argument("--json", action="store_true")
-    _add_debug_flag(p)
-    p.set_defaults(func=cmd_probe_health)
-
-    p = sub.add_parser(
-        "crawl",
-        help="crawl NIP-34 kind-30617 announcements via nak",
-        epilog=CRAWL_EXAMPLES,
-        formatter_class=argparse.RawDescriptionHelpFormatter,
-    )
-    p.add_argument("--relay", action="append", help="relay URL (overrides seed file)")
-    p.add_argument("--relays-file", help="path to relay list file")
-    p.add_argument("-n", "--limit", type=int, default=500)
-    p.add_argument("--timeout", type=int, default=90)
-    p.add_argument("--out", help="write deduped JSONL to file")
-    p.add_argument("--json", action="store_true")
-    _add_debug_flag(p)
-    p.set_defaults(func=cmd_crawl)
-
-    p = sub.add_parser(
-        "verify-ids",
-        help="spot-check NIP-01 SHA-256 event IDs in JSONL",
-        epilog=VERIFY_IDS_EXAMPLES,
-        formatter_class=argparse.RawDescriptionHelpFormatter,
-    )
-    p.add_argument("file", help="JSONL event file")
-    p.add_argument("--samples", type=int, default=10, help="lines checked per spot (default 10)")
-    p.add_argument("--json", action="store_true")
-    _add_debug_flag(p)
-    p.set_defaults(func=cmd_verify_ids)
-
-    p = sub.add_parser(
-        "blossom-upload",
-        help="BUD-11 PUT /upload + GET hash verification",
-        epilog=BLOSSOM_UPLOAD_EXAMPLES,
-        formatter_class=argparse.RawDescriptionHelpFormatter,
-    )
-    p.add_argument("file", help="local file to upload")
-    p.add_argument("server", help="Blossom server base URL (https://...)")
-    p.add_argument("--nsec-file", help="path to 0600 key file for signing")
-    p.add_argument("--timeout", type=int, default=60)
-    p.add_argument("--dry-run", action="store_true", help="preview upload request without signing or sending")
-    p.add_argument("--json", action="store_true")
-    _add_debug_flag(p)
-    p.set_defaults(func=cmd_blossom_upload)
-
-    p = sub.add_parser(
         "watch",
         help="stream (or --once poll) operator/allowlist kind-1 mentions and NIP-17 DMs",
         epilog=WATCH_EXAMPLES,
@@ -2438,28 +1438,6 @@ def main(argv=None):
     p.add_argument("--json", action="store_true")
     _add_debug_flag(p)
     p.set_defaults(func=cmd_reply)
-
-    git_p = sub.add_parser(
-        "git",
-        help="verify NIP-34 repository state across GRASP servers",
-        epilog=GIT_VERIFY_EXAMPLES,
-        formatter_class=argparse.RawDescriptionHelpFormatter,
-    )
-    _add_debug_flag(git_p)
-    git_sub = git_p.add_subparsers(dest="git_cmd", required=True)
-
-    p = git_sub.add_parser(
-        "verify",
-        help="verify kind-30618 refs match git ls-remote across GRASP servers",
-        epilog=GIT_VERIFY_EXAMPLES,
-        formatter_class=argparse.RawDescriptionHelpFormatter,
-    )
-    p.add_argument("repo", help="repo coordinate 30617:<owner-hex-or-npub>:<repo>")
-    p.add_argument("--relay", action="append", help="relay URL(s) to query kind-30617/30618")
-    p.add_argument("--timeout", type=int, default=45)
-    p.add_argument("--json", action="store_true")
-    _add_debug_flag(p)
-    p.set_defaults(func=cmd_git_verify)
 
     args = ap.parse_args(argv)
     DEBUG = bool(getattr(args, "debug", False))

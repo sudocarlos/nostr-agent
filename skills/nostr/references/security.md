@@ -1,20 +1,6 @@
----
-name: nostr-security
-version: 1.0.0
-description: Security rules for Nostr client UIs, admin panels, and trust-sensitive relay queries. Use when building or reviewing any UI that renders untrusted Nostr events/profiles/tags or queries admin, owner, or addressable events.
-author: sudocarlos
-license: MIT
-tags: "nostr, security, xss, csp, nip46, nip07, auth"
-related_skills: "nostr, nostr-git, nostr-dms"
----
-
 # Nostr Client & UI Security
 
 *Adapted from [ikaros](https://git.shakespeare.diy/npub1q3sle0kvfsehgsuexttt3ugjd8xdklxfwwkh559wxckmzddywnws6cd26p/ikaros.git) `nostr-security` (MIT).*
-
-## When to use
-
-Load when building, refactoring, or reviewing any web UI, admin panel, widget, or client that renders untrusted Nostr event data (kind-0 profiles, `petname`, `nip05`, `picture`, tags, `content`, relay responses) or executes trust-sensitive relay queries.
 
 ## Threat model
 
@@ -36,10 +22,10 @@ Relays are untrusted pipes — any matching event can be returned. A `d`-tag alo
 
 ```sh
 # BAD — anyone can publish kind 30078 with this d-tag and spoof state:
-nak req -k 30078 -d app-admins $NOSTR_RELAYS
+nak req -k 30078 -d app-admins <relay-1> <relay-2> < /dev/null
 
 # GOOD — constrain to the trusted author pubkey set:
-nak req -k 30078 -a <owner-pubkey> -d app-admins $NOSTR_RELAYS
+nak req -k 30078 -a <owner-pubkey> -d app-admins <relay-1> <relay-2> < /dev/null
 ```
 
 Always constrain `-a` / `authors` when querying:
@@ -51,11 +37,13 @@ Do **not** filter by authors on open public UGC feeds (kind 1, reactions, zaps, 
 
 ### NIP-72 community moderation (two-step author filter)
 
+NIP-72 is unrecommended. Use NIP-29 for new work, and this only for existing NIP-72 communities.
+
 ```sh
 # 1. Fetch community definition constrained to its owner:
-nak req -k 34550 -a <owner> -d <community-id> $NOSTR_RELAYS
+nak req -k 34550 -a <owner> -d <community-id> <relay-1> <relay-2> < /dev/null
 # 2. Extract 'p' tags with role "moderator", then query approvals ONLY from mods + owner:
-nak req -k 4550 -a <mod1> -a <mod2> -a <owner> -t a=<a-tag-value> $NOSTR_RELAYS
+nak req -k 4550 -a <mod1> -a <mod2> -a <owner> -t a=<a-tag-value> <relay-1> <relay-2> < /dev/null
 ```
 
 ## Pre-ship checklist

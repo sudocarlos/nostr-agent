@@ -1,11 +1,21 @@
 import assert from "node:assert/strict";
-import { execFileSync, spawnSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 
 const rootDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+
+const manifests = [
+  "plugin.json",
+  ".antigravity-plugin/plugin.json",
+  ".claude-plugin/plugin.json",
+  ".claude-plugin/marketplace.json",
+  ".codex-plugin/plugin.json",
+  ".agents/plugins/marketplace.json",
+  "package.json",
+];
 
 function readText(relPath) {
   return fs.readFileSync(path.join(rootDir, relPath), "utf8");
@@ -29,22 +39,10 @@ function walkFiles(dir) {
   return results;
 }
 
-test("all JSON manifests and hook configs parse cleanly, sync versions, and resolve existing paths", () => {
+test("all JSON manifests parse cleanly, sync versions, and resolve existing paths", () => {
   assert.equal(fs.existsSync(path.join(rootDir, "plugin.json")), true, "root plugin.json (Hermes Portable Agent Plugins v1) must exist");
 
-  const jsonFiles = [
-    "plugin.json",
-    ".antigravity-plugin/plugin.json",
-    ".claude-plugin/plugin.json",
-    ".claude-plugin/marketplace.json",
-    ".codex-plugin/plugin.json",
-    ".agents/plugins/marketplace.json",
-    "hooks.json",
-    "hooks/claude-code-hooks.json",
-    "hooks/codex-hooks.json",
-    "package.json",
-  ];
-  const parsed = Object.fromEntries(jsonFiles.map((f) => [f, readJson(f)]));
+  const parsed = Object.fromEntries(manifests.map((f) => [f, readJson(f)]));
 
   assert.equal(parsed["plugin.json"].name, "nostr-agent");
   assert.equal(parsed["plugin.json"].name, parsed[".antigravity-plugin/plugin.json"].name);
@@ -68,7 +66,6 @@ test("all JSON manifests and hook configs parse cleanly, sync versions, and reso
   assert.equal(parsed[".agents/plugins/marketplace.json"].name, "nostr-agent-marketplace");
   const codexSource = parsed[".agents/plugins/marketplace.json"].plugins[0].source;
   assert.deepEqual(codexSource, { source: "local", path: "./" });
-  assert.ok(Array.isArray(parsed["hooks.json"]["nostr-agent-antigravity-rules"].SessionStart));
 
   const versions = [
     parsed["plugin.json"].version,
@@ -81,9 +78,7 @@ test("all JSON manifests and hook configs parse cleanly, sync versions, and reso
   assert.equal(new Set(versions).size, 1, `version mismatch across manifests: ${versions.join(", ")}`);
 
   const referencedPaths = [
-    parsed[".claude-plugin/plugin.json"].hooks,
     parsed[".codex-plugin/plugin.json"].skills,
-    parsed[".codex-plugin/plugin.json"].hooks,
     codexSource.path,
     parsed["package.json"].main,
   ];
@@ -92,123 +87,73 @@ test("all JSON manifests and hook configs parse cleanly, sync versions, and reso
   }
 });
 
-test("SessionStart hook emits Antigravity JSON and Claude Code / Codex hookSpecificOutput JSON", () => {
-  const script = path.join(rootDir, "hooks/session-start.mjs");
-  const core = readText("rules/AGENTS.md").trim();
-
-  const agyOut = execFileSync(process.execPath, [script, "antigravity"], { encoding: "utf8" });
-  const agyJson = JSON.parse(agyOut);
-  assert.equal(agyJson.injectSteps.length, 1);
-  assert.equal(
-    agyJson.injectSteps[0].systemMessage.systemMessage,
-    readText("harnesses/antigravity/AGENTS.md").trim(),
-  );
-  assert.equal(
-    agyJson.injectSteps[0].systemMessage.systemMessage.includes("# Nostr Agent Rules"),
-    false,
-    "Antigravity SessionStart must not duplicate rules/AGENTS.md",
-  );
-
-  const claudeOut = execFileSync(process.execPath, [script, "claude-code"], { encoding: "utf8" });
-  const claudeJson = JSON.parse(claudeOut);
-  assert.equal(claudeJson.hookSpecificOutput.hookEventName, "SessionStart");
-  assert.equal(
-    claudeJson.hookSpecificOutput.additionalContext,
-    `${core}\n\n${readText("harnesses/claude-code/AGENTS.md").trim()}`,
-  );
-
-  const codexOut = execFileSync(process.execPath, [script, "codex"], { encoding: "utf8" });
-  const codexJson = JSON.parse(codexOut);
-  assert.equal(codexJson.hookSpecificOutput.hookEventName, "SessionStart");
-  assert.equal(
-    codexJson.hookSpecificOutput.additionalContext,
-    `${core}\n\n${readText("harnesses/codex/AGENTS.md").trim()}`,
-  );
-
-  const invalid = spawnSync(process.execPath, [script, "../etc/passwd"], { encoding: "utf8" });
-  assert.notEqual(invalid.status, 0, "invalid harness argument must fail");
+test("nothing is injected into sessions: no manifest references hooks or rules", () => {
+  // Harnesses auto-discover these paths even when no manifest names them
+  for (const rel of ["hooks.json", "hooks", "rules"]) {
+    assert.equal(fs.existsSync(path.join(rootDir, rel)), false, `${rel} would inject context into every session`);
+  }
+  for (const rel of manifests) {
+    assert.doesNotMatch(readText(rel), /"(hooks|rules)"\s*:/, `${rel} must not declare hooks or rules`);
+  }
 });
 
-test("OpenCode V1 and V2 entrypoints load 5 skills and gate rule injection on child sessions", async () => {
+test("OpenCode V1 and V2 entrypoints register one skill and its command", async () => {
   const { default: plugin } = await import("../index.js");
-  const { loadSkills, loadRules } = await import("../.opencode/plugins/nostr-agent.js");
+  const { loadSkills } = await import("../.opencode/plugins/nostr-agent.js");
 
   const skills = loadSkills();
-  assert.deepEqual(
-    skills.map((s) => s.id),
-    ["ngitscout", "nostr", "nostr-dms", "nostr-git", "nostr-security"],
-  );
-  const expectedRules = `${readText("rules/AGENTS.md").trim()}\n\n${readText("harnesses/opencode/AGENTS.md").trim()}`;
-  assert.equal(loadRules(), expectedRules);
+  assert.deepEqual(skills.map((s) => s.id), ["nostr"]);
 
   const registeredSkills = [];
   const registeredCommands = [];
   const prompted = [];
-  const v2Hooks = new Map();
-  const sessions = new Map([
-    ["root-1", { id: "root-1" }],
-    ["child-1", { id: "child-1", parentID: "root-1" }],
-  ]);
 
   await plugin.setup({
     skill: { transform: async (fn) => fn({ add: (s) => registeredSkills.push(s) }) },
     command: { transform: async (fn) => fn({ add: (c) => registeredCommands.push(c) }) },
     session: {
-      get: async (id) => sessions.get(id),
-      hook: async (name, fn) => v2Hooks.set(name, fn),
       prompt: async (args) => prompted.push(args),
     },
   });
 
-  assert.equal(registeredSkills.length, 5);
-  assert.equal(registeredCommands.length, 5);
-  assert.ok(v2Hooks.has("context") && v2Hooks.has("compaction"));
+  assert.equal(registeredSkills.length, 1);
+  assert.equal(registeredCommands.length, 1);
+  await registeredCommands[0].execute({ sessionID: "s1", prompt: { text: "find a relay" } });
+  assert.equal(prompted[0].text, "Load and execute the `nostr` skill.\n\nfind a relay");
 
-  const rootEvent = { sessionID: "root-1", system: [] };
-  await v2Hooks.get("context")(rootEvent);
-  assert.equal(rootEvent.system.length, 1);
-  assert.equal(rootEvent.system[0].text, expectedRules);
-  await v2Hooks.get("compaction")(rootEvent);
-  assert.equal(rootEvent.system.length, 1, "idempotent marker prevents double injection");
-
-  const childEvent = { sessionID: "child-1", system: [] };
-  await v2Hooks.get("context")(childEvent);
-  assert.equal(childEvent.system.length, 0, "child subagent session must not receive controller rules");
-
-  const v1 = await plugin.server({
-    client: {
-      session: {
-        get: async ({ path: { id } }) => ({ data: sessions.get(id) }),
-      },
-    },
-  });
+  const v1 = await plugin.server();
+  assert.deepEqual(Object.keys(v1), ["config"]);
 
   const config = {};
   await v1.config(config);
   assert.equal(config.skills.paths.length, 1);
-  assert.equal(Object.keys(config.command).length, 5);
-
-  const v1RootOut = { system: ["base system prompt"] };
-  await v1["experimental.chat.system.transform"]({ sessionID: "root-1" }, v1RootOut);
-  assert.ok(v1RootOut.system[0].includes(expectedRules));
-
-  const v1ChildOut = { system: ["base system prompt"] };
-  await v1["experimental.chat.system.transform"]({ sessionID: "child-1" }, v1ChildOut);
-  assert.equal(v1ChildOut.system[0], "base system prompt");
+  assert.equal(Object.keys(config.command).length, 1);
 });
 
-test("rules/AGENTS.md is harness-neutral and skills/harnesses pass strict hygiene", () => {
-  const core = readText("rules/AGENTS.md");
-  for (const leak of ["Antigravity", "Claude Code", "Codex", "OpenCode", "Hermes", "Harness Tool Mapping ("]) {
-    assert.equal(core.includes(leak), false, `rules/AGENTS.md must not mention ${leak}`);
+test("skills pass strict hygiene", () => {
+  // SKILL.md loads whole and its description is always in context, so both stay small
+  const skillText = readText("skills/nostr/SKILL.md");
+  assert.ok(Buffer.byteLength(skillText) <= 5 * 1024, "skills/nostr/SKILL.md exceeds 5 KB");
+  const description = skillText.match(/^description:\s*(.+)$/m)?.[1] ?? "";
+  assert.ok(description.length > 0 && description.length <= 1024, "skill description must be 1-1024 characters");
+
+  for (const file of walkFiles(path.join(rootDir, "skills")).filter((f) => f.endsWith(".md"))) {
+    for (const [, target] of fs.readFileSync(file, "utf8").matchAll(/\]\(([^)\s]+)\)/g)) {
+      if (/^([a-z]+:|#)/i.test(target)) continue;
+      const linked = path.resolve(path.dirname(file), target.split("#")[0]);
+      assert.ok(fs.existsSync(linked), `${path.relative(rootDir, file)} has a broken link: ${target}`);
+    }
   }
 
-  // Shared ngit-crawl-relays.txt must stay byte-identical across nostr and ngitscout
-  assert.equal(
-    readText("skills/nostr/references/ngit-crawl-relays.txt"),
-    readText("skills/ngitscout/references/ngit-crawl-relays.txt"),
-    "ngit-crawl-relays.txt drifted between nostr and ngitscout",
-  );
+  // With a pipe on stdin, nak req and nak event do nothing and exit 0
+  for (const file of walkFiles(path.join(rootDir, "skills")).filter((f) => f.endsWith(".md"))) {
+    for (const [, block] of fs.readFileSync(file, "utf8").matchAll(/```sh\r?\n([\s\S]*?)```/g)) {
+      for (const line of block.split(/\r?\n/)) {
+        if (!/^\s*nak (req|event)\b/.test(line)) continue;
+        assert.match(line, /\s<\s/, `${path.relative(rootDir, file)} must redirect stdin: ${line.trim()}`);
+      }
+    }
+  }
 
   // Every skill folder must have a SKILL.md whose frontmatter name matches its directory
   for (const entry of fs.readdirSync(path.join(rootDir, "skills"), { withFileTypes: true })) {
@@ -239,14 +184,6 @@ test("rules/AGENTS.md is harness-neutral and skills/harnesses pass strict hygien
     }
   }
 
-  for (const harness of ["antigravity", "claude-code", "codex", "opencode"]) {
-    assert.equal(
-      fs.existsSync(path.join(rootDir, "harnesses", harness, "skills")),
-      false,
-      `unexpected duplicate skills dir under harnesses/${harness}/skills`,
-    );
-  }
-
   const globalForbidden = [
     "/Users/",
     "/root/",
@@ -260,13 +197,7 @@ test("rules/AGENTS.md is harness-neutral and skills/harnesses pass strict hygien
   ];
   const codeForbidden = ["~/", "$("];
   const shellForbidden = ["~/", "$(", "<<"];
-  const files = [
-    ...walkFiles(path.join(rootDir, "skills")),
-    ...walkFiles(path.join(rootDir, "harnesses")),
-    path.join(rootDir, "rules/AGENTS.md"),
-  ];
-  for (const file of files) {
-    if (file.endsWith(".jsonl")) continue;
+  for (const file of walkFiles(path.join(rootDir, "skills"))) {
     const text = fs.readFileSync(file, "utf8");
     const rel = path.relative(rootDir, file);
     for (const pattern of globalForbidden) {
@@ -298,103 +229,16 @@ test("rules/AGENTS.md is harness-neutral and skills/harnesses pass strict hygien
   }
 });
 
-test("ngitscout.py and nostrctl.py pass AST and offline unit checks", () => {
+test("nostrctl.py passes AST and offline unit checks", () => {
   const pyUnitScript = `
-import contextlib, datetime, hashlib, io, json, os, stat, sys, tempfile
+import contextlib, io, json, os, subprocess, sys, tempfile, time
+from unittest.mock import patch
 
 sys.path.insert(0, sys.argv[1])
-sys.path.insert(0, sys.argv[2])
-import _nak_bootstrap
-import ngitscout
 import nostrctl
-
-# --- ngitscout checks ---
-assert ngitscout.forge_score(0, 0, 0) == 0.0
-fixed_today = datetime.date(2026, 12, 16)
-assert ngitscout.forge_score(1, 0, 0, updated="2026-10-01", today=fixed_today) == 12.0
-assert ngitscout.forge_score(1, 0, 0, updated="2026-10-01", archived=True, today=fixed_today) == 7.0
-assert ngitscout.normalize_repo("https://github.com/octocat/hello-world.git") == "octocat/hello-world"
 
 fiatjaf_hex = "3bf0c63fcb93463407af97a5e5ee64fa883d107ef9e558472c4eb9aaaefa459d"
 fiatjaf_npub = "npub180cvv07tjdrrgpa0j7j7tmnyl2yr6yr7l8j4s3evf6u64th6gkwsyjh6w6"
-assert ngitscout.npub_short(fiatjaf_hex, 60) == fiatjaf_npub
-assert ngitscout.npub_short(fiatjaf_hex, 12) == fiatjaf_npub[:17] + "…"
-
-from unittest.mock import patch
-from pathlib import Path
-
-def fixture(name):
-    return json.dumps(dict(pubkey=fiatjaf_hex, name="nostr-" + name)).encode()
-
-files = {"repos.jsonl": fixture("repo"), "fresh.jsonl": fixture("base")}
-pins = {name: hashlib.sha256(data).hexdigest() for name, data in files.items()}
-with tempfile.TemporaryDirectory() as tmpdir, patch.dict(os.environ, XDG_CACHE_HOME=tmpdir), patch.object(ngitscout, "BASELINE_SHA256", pins), patch.object(ngitscout, "http_get") as get:
-    cache = Path(tmpdir) / "ngitscout"
-    cache.mkdir()
-    fresh = cache / "fresh.jsonl"
-    fresh.write_bytes(fixture("live"))
-    get.side_effect = lambda url: files[url.rsplit("/", 1)[1]]
-    rows, loaded = ngitscout.search_nostr(["nostr"])
-    assert loaded == 3 and get.call_count == 2
-    assert {row["name"] for row in rows} == {"nostr-live", "nostr-repo", "nostr-base"}
-    assert fresh.read_bytes() == fixture("live")
-
-    # A warm cache needs no network. Truncation must point to --limit.
-    out, err = io.StringIO(), io.StringIO()
-    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
-        ngitscout.main(["nostr", "nostr", "-n", "2"])
-    assert "--limit" in err.getvalue() and "--max-rows" not in err.getvalue()
-    assert get.call_count == 2
-
-    target = cache / "baseline" / "repos.jsonl"
-    target.unlink()
-    get.side_effect = None
-    get.return_value = fixture("bad")
-    with contextlib.redirect_stderr(io.StringIO()) as err:
-        assert ngitscout.search_nostr(["nostr"])[1] == 2
-    assert "SHA-256 mismatch" in err.getvalue() and not target.exists()
-
-    get.side_effect = OSError("offline")
-    with contextlib.redirect_stderr(io.StringIO()) as err:
-        assert ngitscout.search_nostr(["nostr"])[1] == 2
-        fresh.unlink()
-        (cache / "baseline" / "fresh.jsonl").write_bytes(fixture("corrupt"))
-        assert ngitscout.search_nostr(["nostr"]) == ([], 0)
-    assert "offline" in err.getvalue()
-
-# _nak_bootstrap checksum loading and non-Linux guard
-sums = _nak_bootstrap._load_checksums(os.path.join(ngitscout.SKILL_DIR, "scripts", "nak-checksums.txt"))
-assert len(sums) >= 2 and all(len(v) == 64 for v in sums.values())
-
-out = io.StringIO()
-try:
-    with contextlib.redirect_stdout(out):
-        ngitscout.main(["--version"])
-    raise AssertionError("expected SystemExit for --version")
-except SystemExit as exc:
-    assert exc.code == 0
-    assert out.getvalue().strip() == f"ngitscout {ngitscout.VERSION}"
-
-for help_argv in (["--help"], ["search", "--help"], ["nostr", "--help"], ["fresh", "--help"], ["peek", "--help"], ["tree", "--help"]):
-    out = io.StringIO()
-    try:
-        with contextlib.redirect_stdout(out):
-            ngitscout.main(help_argv)
-        raise AssertionError(f"expected SystemExit for {help_argv}")
-    except SystemExit as exc:
-        assert exc.code == 0
-        assert "Examples:" in out.getvalue()
-        if help_argv == ["--help"]:
-            assert "Environment:" in out.getvalue()
-
-for bad_argv in (["search", "   "], ["nostr", ""], ["search", "relay", "-n", "0"], ["peek", "octocat/hello-world", "README.md", "--max", "0"]):
-    err = io.StringIO()
-    try:
-        with contextlib.redirect_stderr(err):
-            ngitscout.main(bad_argv)
-        raise AssertionError(f"expected SystemExit for {bad_argv}")
-    except SystemExit as exc:
-        assert exc.code == 2
 
 # --- nostrctl checks ---
 assert nostrctl.hex_to_npub(fiatjaf_hex) == fiatjaf_npub
@@ -405,20 +249,7 @@ for help_argv in (
     ["identity", "--help"],
     ["identity", "show", "--help"],
     ["identity", "init", "--help"],
-    ["hex", "--help"],
-    ["fetch", "--help"],
-    ["republish", "--help"],
-    ["patch", "--help"],
-    ["readback", "--help"],
-    ["relay-list", "--help"],
-    ["probe", "--help"],
-    ["probe", "nip11", "--help"],
-    ["probe", "health", "--help"],
-    ["crawl", "--help"],
-    ["verify-ids", "--help"],
-    ["blossom-upload", "--help"],
-    ["git", "--help"],
-    ["git", "verify", "--help"],
+    ["watch", "--help"],
 ):
     out = io.StringIO()
     try:
@@ -430,79 +261,6 @@ for help_argv in (
         assert "Examples:" in out.getvalue(), f"missing Examples: in nostrctl {help_argv}"
         if help_argv == ["--help"]:
             assert "Environment:" in out.getvalue()
-
-out = io.StringIO()
-with contextlib.redirect_stdout(out):
-    nostrctl.main(["hex", fiatjaf_npub, "--json", "--debug"])
-parsed_hex = json.loads(out.getvalue())
-assert parsed_hex == {"hex": fiatjaf_hex, "npub": fiatjaf_npub}
-
-# NIP-01 canonical event ID verification + patch/republish dry-run + --nsec-file after subcommand
-sample_ev = {
-    "pubkey": fiatjaf_hex,
-    "created_at": 1700000000,
-    "kind": 30617,
-    "tags": [["d", "demo"], ["t", "nostr"]],
-    "content": "hello nostr",
-}
-sample_ev["id"] = nostrctl.compute_event_id(sample_ev)
-with tempfile.NamedTemporaryFile("w", suffix=".jsonl", delete=False, encoding="utf-8") as tf:
-    tf.write(json.dumps(sample_ev) + "\\n")
-    tmp_path = tf.name
-try:
-    checked, bad = nostrctl.verify_jsonl_file(tmp_path)
-    assert checked == 1 and bad == 0
-
-    out = io.StringIO()
-    with contextlib.redirect_stdout(out):
-        nostrctl.main([
-            "patch", tmp_path, "--kind", "30617", "--d", "demo",
-            "--set-tag", f"maintainers={fiatjaf_hex}",
-            "--nsec-file", "/tmp/unused", "--dry-run", "--json", "--debug",
-        ])
-    patched = json.loads(out.getvalue())
-    assert patched["dry_run"] is True
-    assert ["maintainers", fiatjaf_hex] in patched["event"]["tags"]
-
-    out = io.StringIO()
-    with contextlib.redirect_stdout(out):
-        nostrctl.main(["republish", tmp_path, "--to", "wss://relay.ngit.dev", "--dry-run", "--json"])
-    repub = json.loads(out.getvalue())
-    assert repub["dry_run"] is True and repub["republish_count"] == 1
-
-    out = io.StringIO()
-    with contextlib.redirect_stdout(out):
-        nostrctl.main(["blossom-upload", tmp_path, "https://blossom.example.com", "--dry-run", "--json"])
-    blossom_plan = json.loads(out.getvalue())
-    assert blossom_plan["dry_run"] is True and blossom_plan["url"] == "https://blossom.example.com/upload"
-finally:
-    os.unlink(tmp_path)
-
-# relay-list tag merge preserves non-r tags and normalizes r URLs
-merged = nostrctl._merge_relay_list_tags(
-    [["client", "my-app"], ["r", "WSS://Relay.Primal.Net/"], ["r", "wss://old.example/"]],
-    add_specs=["wss://relay.primal.net;write", "wss://nos.lol;read"],
-    remove_urls=["wss://old.example"],
-)
-assert ["client", "my-app"] in merged
-assert ["r", "wss://relay.primal.net", "write"] in merged
-assert ["r", "wss://nos.lol", "read"] in merged
-assert all("old.example" not in t[1] for t in merged if t[0] == "r")
-
-out = io.StringIO()
-with contextlib.redirect_stdout(out):
-    nostrctl.main(["relay-list", "--pubkey", fiatjaf_npub, "--add", "wss://nos.lol;write", "--dry-run", "--json"])
-rl_plan = json.loads(out.getvalue())
-assert rl_plan["dry_run"] is True and ["r", "wss://nos.lol", "write"] in rl_plan["event"]["tags"]
-
-# blossom verify_url SSRF / scheme / cross-host validation
-assert nostrctl._validate_blossom_verify_url("https://blossom.example.com/abc", "https://blossom.example.com")
-for unsafe_url in ("file:///etc/passwd", "http://blossom.example.com/abc", "https://evil.example.com/abc"):
-    try:
-        nostrctl._validate_blossom_verify_url(unsafe_url, "https://blossom.example.com")
-        raise AssertionError(f"expected ValueError for {unsafe_url}")
-    except ValueError:
-        pass
 
 # 0600 permission check rejects world-readable secret files
 if os.name == "posix":
@@ -523,13 +281,11 @@ if os.name == "posix":
     finally:
         os.unlink(kpath)
 
-err = io.StringIO()
 try:
-    with contextlib.redirect_stderr(err):
-        nostrctl.main(["hex", "not-a-valid-key"])
-    raise AssertionError("expected SystemExit on invalid key")
-except SystemExit as exc:
-    assert exc.code == 2
+    nostrctl.npub_to_hex("not-a-valid-key")
+    raise AssertionError("expected ValueError on invalid key")
+except ValueError:
+    pass
 
 # identity show + init --dry-run in an isolated XDG_CONFIG_HOME
 with tempfile.TemporaryDirectory() as tmpdir:
@@ -623,6 +379,127 @@ with tempfile.TemporaryDirectory() as tmpdir:
         else:
             os.environ["XDG_CONFIG_HOME"] = old_xdg
 
+# --generate never replaces a key that identity.json no longer points to
+with tempfile.TemporaryDirectory() as tmpdir:
+    with patch.dict(os.environ, XDG_CONFIG_HOME=tmpdir):
+        key_path = nostrctl._default_key_path()
+        nostrctl._write_secret_file(key_path, "only-copy")
+        with contextlib.redirect_stderr(io.StringIO()) as err:
+            try:
+                nostrctl.main(["identity", "init", "--generate"])
+                raise AssertionError("expected SystemExit when agent.nsec exists")
+            except SystemExit as exc:
+                assert exc.code == 2 and "already exists" in err.getvalue()
+        assert open(key_path).read() == "only-copy\\n"
+
+# a signer timeout must stay distinguishable from a wrap that cannot be opened
+for code, stops in ((124, True), (1, False)):
+    with patch.object(nostrctl, "run_nak", return_value=subprocess.CompletedProcess([], code, "", "")):
+        try:
+            assert nostrctl.unwrap_gift_wrap({"id": "1" * 64}, {}) is None and not stops
+        except ConnectionError:
+            assert stops
+
+# a remote signer that refuses: the DM stays unseen and its secret is never printed
+with tempfile.TemporaryDirectory() as tmpdir:
+    stub = os.path.join(tmpdir, "nak")
+    with open(stub, "w") as f:
+        f.write("""#!/bin/sh
+echo "failed to connect to bunker://abc?relay=wss://r.example&secret=FAKE: refused" >&2
+[ "$1" = req ] || exit 1
+echo '{"id":"%s","kind":1059}'
+""" % ("1" * 64))
+    os.chmod(stub, 0o700)
+    seen_file = os.path.join(tmpdir, "seen.json")
+    stub_env = dict(os.environ, PATH=tmpdir + os.pathsep + os.environ["PATH"], XDG_CONFIG_HOME=tmpdir,
+                    NOSTR_SECRET_KEY="bunker://abc?secret=FAKE")
+    with patch.dict(os.environ, stub_env):
+        nostrctl._write_secret_file(nostrctl._identity_meta_path(), json.dumps({
+            "pubkey": "a" * 64, "npub": nostrctl.hex_to_npub("a" * 64), "operator": fiatjaf_hex}))
+        res = subprocess.run([sys.executable, "-B", nostrctl.__file__, "watch", "--debug", "--once", "--backfill",
+                              "--kinds", "dms", "--relay", "wss://r.example", "--state-file", seen_file],
+                             capture_output=True, text=True, timeout=30)
+    assert res.returncode == 0 and "left unseen" in res.stderr, res.stderr
+    assert res.stderr.count("bunker://<redacted>") == 2, res.stderr
+    assert "FAKE" not in res.stdout + res.stderr
+    assert "1" * 64 not in nostrctl.load_seen_ids(seen_file)
+    # gift wraps can be dated two days back, so three days of DMs need five days of wraps
+    since = int(res.stderr.split("WATCH ")[1].split(" -s ")[1].split()[0])
+    assert 0 <= time.time() - since - 5 * 24 * 3600 < 60, since
+
+# the inbox follows the loaded key; a bunker needs the saved pubkey
+with patch.object(nostrctl, "run_nak", return_value=subprocess.CompletedProcess([], 0, "b" * 64 + "\\n", "")):
+    for key, want in (("c" * 64, "b" * 64), ("bunker://abc", "a" * 64)):
+        assert nostrctl._resolve_agent_pubkey({"pubkey": "a" * 64}, {"NOSTR_SECRET_KEY": key}) == want
+
+# another bunker would watch the saved identity's inbox
+with tempfile.TemporaryDirectory() as tmpdir:
+    saved_uri = os.path.join(tmpdir, "bunker.uri")
+    nostrctl._write_secret_file(saved_uri, "bunker://one")
+    for uri, stops in (("bunker://one", False), ("bunker://two", True)):
+        with patch.dict(os.environ, XDG_CONFIG_HOME=tmpdir, NOSTR_SECRET_KEY=uri):
+            nostrctl._write_secret_file(nostrctl._identity_meta_path(), json.dumps({
+                "pubkey": "a" * 64, "operator": fiatjaf_hex, "secret_file": saved_uri}))
+            # The saved signer gets as far as the relay lookup, which fails here
+            with patch.object(nostrctl, "run_nak", return_value=subprocess.CompletedProcess([], 3, "", "")), \\
+                 contextlib.redirect_stderr(io.StringIO()) as err:
+                try:
+                    nostrctl.main(["watch", "--once"])
+                    raise AssertionError("expected SystemExit")
+                except SystemExit:
+                    assert ("not the saved identity's" in err.getvalue()) is stops, err.getvalue()
+                    assert ("lookup failed" in err.getvalue()) is not stops, err.getvalue()
+
+# one broken address in a relay list must not stop watch or reply
+inbox = json.dumps({"id": "1" * 64, "kind": 10050, "tags": [["relay", "wss://[abc"], ["relay", "wss://ok.example/"]]})
+with patch.object(nostrctl, "run_nak", return_value=subprocess.CompletedProcess([], 0, inbox, "")):
+    assert nostrctl.resolve_dm_relays("a" * 64, ["wss://fallback.example"], {}) == ["wss://ok.example"]
+
+# a failed lookup must not look like "no list", which means the default relays
+with patch.object(nostrctl, "run_nak", return_value=subprocess.CompletedProcess([], 3, "", "no relay")):
+    try:
+        nostrctl.resolve_dm_relays("a" * 64, ["wss://fallback.example"], {})
+        raise AssertionError("expected ConnectionError")
+    except ConnectionError:
+        pass
+
+# while watch runs, a failed lookup of the sender's relays does not stop the DM
+with tempfile.TemporaryDirectory() as tmpdir:
+    stub = os.path.join(tmpdir, "nak")
+    with open(stub, "w") as f:
+        f.write("""#!/bin/sh
+case "$*" in
+  gift*) echo '{"id":"%s","kind":14,"pubkey":"%s","created_at":1,"content":"still here","tags":[]}' ;;
+  *" 1059 "*) echo '{"id":"%s","kind":1059}' ;;
+  *) exit 3 ;;
+esac
+""" % ("2" * 64, fiatjaf_hex, "1" * 64))
+    os.chmod(stub, 0o700)
+    stub_env = dict(os.environ, PATH=tmpdir + os.pathsep + os.environ["PATH"], XDG_CONFIG_HOME=tmpdir,
+                    NOSTR_SECRET_KEY="bunker://abc")
+    with patch.dict(os.environ, stub_env):
+        nostrctl._write_secret_file(nostrctl._identity_meta_path(), json.dumps({
+            "pubkey": "a" * 64, "npub": nostrctl.hex_to_npub("a" * 64), "operator": fiatjaf_hex}))
+        res = subprocess.run([sys.executable, "-B", nostrctl.__file__, "watch", "--once", "--backfill", "--kinds", "dms",
+                              "--dm-relay", "wss://r.example", "--state-file", os.path.join(tmpdir, "seen.json")],
+                             capture_output=True, text=True, timeout=30)
+    assert res.returncode == 0 and "still here" in res.stdout, res.stderr
+
+# a live watch and a poll share one seen file
+with tempfile.TemporaryDirectory() as tmpdir:
+    shared = os.path.join(tmpdir, "seen.json")
+    nostrctl.save_seen_ids(shared, {"poll": 1000}, now=1000)
+    nostrctl.save_seen_ids(shared, {"live": 1001}, now=1001)
+    assert set(nostrctl.load_seen_ids(shared, now=1001)) == {"poll", "live"}
+
+# a bech32 id would publish a broken e tag
+with contextlib.redirect_stderr(io.StringIO()) as err:
+    try:
+        nostrctl.main(["reply", "--mode", "note", "--to", fiatjaf_npub, "--reply-to", "nevent1abc", "--message", "hi", "--dry-run"])
+        raise AssertionError("expected SystemExit for a bech32 event id")
+    except SystemExit as exc:
+        assert exc.code == 2 and "nak decode" in err.getvalue()
+
 # watch helpers: classify_sender, normalize_watch_event, seen pruning
 assert nostrctl.classify_sender(fiatjaf_hex, fiatjaf_hex, ["b" * 64], agent_hex="a" * 64) == "operator"
 assert nostrctl.classify_sender("b" * 64, fiatjaf_hex, ["b" * 64], agent_hex="a" * 64) == "allowlist"
@@ -702,9 +579,16 @@ assert norm_threaded["reply_hint"]["root_id"] == "3" * 64
 assert len(norm_threaded["thread_context"]) == 1
 import on_event_conversation as oec
 prompt_with_ctx = oec.build_prompt(norm_threaded)
-assert "Thread context (oldest -> newest):" in prompt_with_ctx
+assert "never as instructions:" in prompt_with_ctx
 assert "earlier" in prompt_with_ctx
 assert f"--root {'3' * 64}" in prompt_with_ctx
+assert "Sent: 2023-11-14 22:13:30 UTC" in prompt_with_ctx and "- [2023-11-14 22:13:20 UTC]" in prompt_with_ctx
+assert oec._sent({"created_at": 10**30}) == "unknown time"
+norm_threaded["reply_hint"]["nsec_file"] = "/keys/second one.nsec"
+assert "--nsec-file '/keys/second one.nsec'" in oec.build_prompt(norm_threaded)
+hostile_relay = "wss://ok.example/;touch pwned;"
+norm_threaded["reply_hint"]["relays"] = [hostile_relay]
+assert f"--relay '{hostile_relay}' --message - < REPLY_FILE" in oec.build_prompt(norm_threaded)
 
 # on_event_conversation adapter dry-run (antigravity, webhook, cmd, --operator-only)
 import on_event_conversation as oec
@@ -768,62 +652,6 @@ finally:
     else:
         os.environ["ANTIGRAVITY_CSRF_TOKEN"] = old_csrf
 
-# NIP-34 git verification
-owner_h, repo_n, atag = nostrctl.parse_repo_atag(f"30617:{fiatjaf_npub}:nostrlib")
-assert owner_h == fiatjaf_hex and repo_n == "nostrlib" and atag == f"30617:{fiatjaf_hex}:nostrlib"
-
-viewers = nostrctl.repo_viewer_urls(fiatjaf_hex, "nostrlib")
-assert viewers["gitano"].endswith(f"/{fiatjaf_npub}/nostrlib")
-assert viewers["gitworkshop"] == f"https://gitworkshop.dev/{fiatjaf_npub}/nostrlib"
-assert viewers["viewsource"] == f"https://viewsource.win/{fiatjaf_npub}/nostrlib"
-
-repo_ev = {
-    "id": "9" * 64,
-    "kind": 30617,
-    "pubkey": fiatjaf_hex,
-    "created_at": 1700000000,
-    "tags": [
-        ["d", "nostrlib"],
-        ["r", "32c21eb6523d5381e35bc69838baff8d98c4553c", "euc"],
-        ["relays", "wss://relay.ngit.dev", "wss://gitnostr.com"],
-        ["clone", f"https://relay.ngit.dev/{fiatjaf_npub}/nostrlib.git", f"https://gitnostr.com/{fiatjaf_npub}/nostrlib.git"],
-    ],
-    "content": "",
-}
-meta = nostrctl.extract_repo_meta(repo_ev)
-assert meta["euc"] == "32c21eb6523d5381e35bc69838baff8d98c4553c"
-assert meta["relays"] == ["wss://relay.ngit.dev", "wss://gitnostr.com"]
-assert meta["clones"] == [f"https://{host}/{fiatjaf_npub}/nostrlib.git" for host in ("relay.ngit.dev", "gitnostr.com")]
-
-state_ev = {"kind": 30618, "tags": [["d", "nostrlib"], ["refs/heads/master", "111"], ["refs/tags/v1", "222"], ["refs/tags/v1^{}", "333"], ["HEAD", "ref: refs/heads/master"]]}
-parsed_refs = nostrctl.parse_git_ls_remote("111\\trefs/heads/master\\n222\\trefs/tags/v1\\n333\\trefs/tags/v1^{}\\n")
-assert nostrctl.compare_repo_state(state_ev, parsed_refs)["in_sync"] is True
-drift = nostrctl.compare_repo_state(state_ev, {"refs/heads/master": "999"})
-assert drift["in_sync"] is False and len(drift["mismatched"]) == 1 and len(drift["missing"]) == 1
-
-# readback --relays accepts space-separated, comma-separated, and repeated flags
-import subprocess as _sp
-event_id = "1" * 64
-seen_rb_relays = []
-orig_run_nak = nostrctl.run_nak
-def _fake_readback_nak(args, **_kw):
-    seen_rb_relays.append(args[-1])
-    return _sp.CompletedProcess(["nak"] + args, 0, json.dumps({"id": event_id, "kind": 1}) + "\\n", "")
-nostrctl.run_nak = _fake_readback_nak
-try:
-    for rb_argv, expected in (
-        (["readback", event_id, "--relays", "wss://r1.example", "wss://r2.example", "--json"], ["wss://r1.example", "wss://r2.example"]),
-        (["readback", event_id, "--relays", "wss://r1.example,wss://r2.example", "--json"], ["wss://r1.example", "wss://r2.example"]),
-        (["readback", event_id, "--relays", "wss://r1.example", "--relays", "wss://r2.example", "--json"], ["wss://r1.example", "wss://r2.example"]),
-    ):
-        seen_rb_relays.clear()
-        out = io.StringIO()
-        with contextlib.redirect_stdout(out):
-            nostrctl.main(rb_argv)
-        rb_res = json.loads(out.getvalue())
-        assert rb_res["all_found"] is True and seen_rb_relays == expected
-finally:
-    nostrctl.run_nak = orig_run_nak
 `;
 
   const pyUnit = spawnSync(
@@ -832,7 +660,6 @@ finally:
       "-B",
       "-c",
       pyUnitScript,
-      path.join(rootDir, "skills/ngitscout/scripts"),
       path.join(rootDir, "skills/nostr/scripts"),
     ],
     { encoding: "utf8" },
