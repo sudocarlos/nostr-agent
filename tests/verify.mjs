@@ -246,7 +246,7 @@ test("a failed key load never falls back to nak's default key", () => {
   for (const file of walkFiles(path.join(rootDir, "skills"))) {
     const text = fs.readFileSync(file, "utf8");
     const loads = text.match(/^.*read -r NOSTR_SECRET_KEY/gm) ?? [];
-    const guarded = text.match(/^export NOSTR_SECRET_KEY=\r?\n.*read -r NOSTR_SECRET_KEY/gm) ?? [];
+    const guarded = text.match(/^ *export NOSTR_SECRET_KEY=\r?\n.*read -r NOSTR_SECRET_KEY/gm) ?? [];
     assert.equal(loads.length, guarded.length, `${path.relative(rootDir, file)} must set NOSTR_SECRET_KEY= right before reading it`);
   }
 });

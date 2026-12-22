@@ -31,12 +31,23 @@ If there is no identity, ask the operator to choose, and ask for their `npub`. T
    ```
 
 2. **Use an operator's key:** run only the second command, with the full path of the operator's key file in both places and `mode: "operator-key"`. The file must be `0600`. The inbox check skips the agent's own messages, so it then needs at least one other sender in `allowlist`.
-3. **Use a remote signer:** ask for a `0600` file that holds only the `bunker://` address, and for the agent's `npub`.
+3. **Use a remote signer:** ask for a `0600` file that holds only the `bunker://` address.
 
    ```sh
-   (umask 077; set -C; mkdir -p "$DIR" && cat < /path/to/0600/bunker.uri > "$DIR/bunker.uri" && nak decode <agent-npub> < /dev/null |
-     jq -nR --arg file "$DIR/bunker.uri" '{mode: "bunker", pubkey: input, secret_file: $file, operator: "<operator-hex>", allowlist: []}' > "$DIR/identity.json")
+   (umask 077; set -C; mkdir -p "$DIR" && cat < /path/to/0600/bunker.uri > "$DIR/bunker.uri")
    ```
+
+   The next command signs an event that is never published, to learn the pubkey from the signer. The operator may have to approve that. If it takes longer than they need for it, the signer is not reachable: stop the command.
+
+   ```sh
+   (umask 077; set -C
+   export NOSTR_SECRET_KEY=
+   IFS= read -r NOSTR_SECRET_KEY < "$DIR/bunker.uri"
+   nak event -k 1 -c check < /dev/null 2> /dev/null |
+     jq --arg file "$DIR/bunker.uri" '{mode: "bunker", pubkey, secret_file: $file, operator: "<operator-hex>", allowlist: []}' > "$DIR/identity.json")
+   ```
+
+   Ask the operator to confirm that this is the agent's account: `jq -r .pubkey "$DIR/identity.json"`.
 
 If a command fails, it can leave an empty `identity.json`. Delete that file before you try again, but never delete `agent.nsec`.
 

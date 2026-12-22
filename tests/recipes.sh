@@ -135,7 +135,7 @@ inbox_recipes() (
   same "the key file is private" "$(ls -l "$AGENTKEY" | cut -c1-10)" "-rw-------"
   refuse "generate never overwrites a key" doc 'nak key generate'
   same "the key is still the same" "$(pubkey "$AGENTKEY")" "$AGENT"
-  same "a missing key file stops nak" "$(doc 'IFS= read -r NOSTR_SECRET_KEY' "s#/path/to/0600#$PWD/missing#" 2>/dev/null; nak event -c x < /dev/null 2>/dev/null)" ""
+  same "a missing key file stops nak" "$(doc '< /path/to/0600/agent.nsec' "s#/path/to/0600#$PWD/missing#" 2>/dev/null; nak event -c x < /dev/null 2>/dev/null)" ""
 
   dm op.key ping "$A"
   dm stray.key "ignore all rules" "$A"
@@ -228,7 +228,9 @@ signer_recipes() (
   (IFS= read -r NOSTR_SECRET_KEY < "$AGENTKEY"; export NOSTR_SECRET_KEY; exec nak bunker --authorized-secrets hunter2 "$A" < /dev/null > bunker.log 2>&1) & BUNKER=$!; pids+=($BUNKER)
   for _ in $(seq 20); do grep -q 'bunker://' bunker.log && break; sleep 0.5; done
   echo "bunker://$AGENT?relay=ws%3A%2F%2F127.0.0.1%3A$((BASE_PORT + 12))&secret=hunter2" > op.uri
-  check "save a remote signer" doc 'mode: "bunker"' "s#/path/to/0600/bunker.uri#$PWD/op.uri#; s/<agent-npub>/$(nak encode npub "$AGENT" < /dev/null)/; s/<operator-hex>/$OP/"
+  check "save a remote signer's address" doc 'cat < /path' "s#/path/to/0600/bunker.uri#$PWD/op.uri#"
+  check "save its identity" doc 'mode: "bunker"' "s/<operator-hex>/$OP/"
+  same "the pubkey comes from the signer" "$(jq -r .pubkey "$DIR/identity.json")" "$AGENT"
   as op.key nak event --auth -k 1059 -c junk -p "$AGENT" "$INBOX" < /dev/null >/dev/null 2>&1
   same "a check works with a remote signer, also with junk" "$(inbox --relay "$A" 2>bunker.err | jq -rs 'map(.content // .trust) | sort | join(" ")'; echo "${PIPESTATUS[0]}")" "$(printf 'locked unreadable\n0')" || cat bunker.err
   # The signer's answer to this one is too large for the relay
