@@ -138,7 +138,7 @@ The check is a best effort. Never tell the operator that no messages exist, only
 - **DMs to or from a separate encryption key (NIP-4E) cannot be read.** They show up with a `problem` or as `unreadable`.
 - **Remote signers are the least proven part.** Only `nak bunker` was tested. The check recognizes a signer's refusal by the text of `nak`'s error, so another signer or `nak` version can make a good DM look `unreadable`, or junk look like a signer failure. Never mark an `unreadable` message as `read` before the operator has looked at it in their own client.
 - **A signer that never answers is slow.** Each such message costs up to twice the `--timeout`.
-- **Tested on macOS with local relays only,** not on Linux or against public relays.
+- **Tested on macOS, mostly with local relays.** A single check against public relays worked, but it included no DM from a trusted sender. Linux is untested.
 
 ## Reply
 
