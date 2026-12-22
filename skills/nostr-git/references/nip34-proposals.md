@@ -119,19 +119,29 @@ Check that a new merge commit was created with `TIP` as its second parent. Test 
 
 ### Push and check status
 
-**Before pushing a merge or applied patch**, check the helper's publication settings and destinations, including the signer's write relays. [ngit v3.3.0](https://github.com/DanConwayDev/ngit-cli/blob/v3.3.0/src/bin/ngit/git_remote_helper/push.rs#L252-L273) can publish kind 1631 during a push to `nostr://`, even if no relay accepts the new state. If status publication must wait for verification, stop before using an auto-publishing helper. Otherwise, with both actions authorized, push the reviewed merge.
+**Before pushing a merge or applied patch**, check the helper's publication settings and destinations, including the signer's write relays. [ngit v3.3.0](https://github.com/DanConwayDev/ngit-cli/blob/v3.3.0/src/bin/ngit/git_remote_helper/push.rs#L252-L273) can publish kind 1631 during a push to `nostr://`, even if no relay accepts the new state. If status publication must wait for verification, stop before using an auto-publishing helper.
+
+Review every incoming commit message. On the default branch, text such as `implements #0afd5344` can [resolve a separate issue under the maintainer's signature](https://github.com/DanConwayDev/ngit-cli/blob/v3.3.0/tests/git_push_merge.rs#L1353-L1398). Set `REMOTE_TIP` to the verified current target SHA and `MERGE` to the proposed tip, including for applied patches.
+
+```sh
+git log --format=%B "$REMOTE_TIP..$MERGE"
+```
+
+Resolve references to full issue IDs. Stop if any automatic action is unclear or lacks approval. With the push and all resulting publications authorized, push the reviewed commit.
 
 ```sh
 git push origin "${MERGE:?}:refs/heads/$TARGET"
 ```
 
-After **every** push attempt, even on error, check each destination relay for an existing status against the proposal root.
+After **every** push attempt, even on error, check each destination relay for the proposal root and then each affected issue ID. Repeat the query with each ID as `ROOT`. A [relay refusal](nip34-issues.md#publish-and-verify-a-saved-event) leaves status unknown even if the command exits zero.
 
 ```sh
 nak req -k 1631 -t e="$ROOT" "$RELAY"
 ```
 
-Check the signer, root and exact commit (`merge-commit`, ngit's `merge-commit-id`, or `applied-as-commits`). Follow [multi-GRASP verification](../SKILL.md) with explicit relays. Require the pushed SHA in signed state and on every server. If verification fails, report any premature status and stop.
+Check the signer, root and exact commit (`merge-commit`, ngit's `merge-commit-id`, or `applied-as-commits`). For issue resolutions, check the source commit in `c`. Follow [multi-GRASP verification](../SKILL.md) with explicit relays. Require the pushed SHA in signed state and on every server. If verification fails, report any premature status and stop.
+
+Restore `ROOT` to the proposal ID before handling its status.
 
 - If a matching status exists, [verify and reuse its signed JSON](nip34-issues.md#publish-and-verify-a-saved-event) for missing repo relays only.
 - If all queries succeeded and no matching status exists, use the [status recipe](nip34-issues.md#inspect-create-and-change-status) with kind 1631 and `-t merge-commit="$MERGE" -t r="$MERGE"`. Review, publish and read back the saved event.

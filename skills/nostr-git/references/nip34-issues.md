@@ -47,11 +47,25 @@ Set `FILE` to a file containing just the reviewed signed event, `ID` to its full
 nak verify < "$FILE" && nak event "$RELAY1" "$RELAY2" < "$FILE"
 ```
 
-After any publication attempt, check every relay, even if the write reported an error. Retry only missing relays with the same signed file.
+After any publication attempt, check every relay, even if the write reported an error. Retry only confirmed missing writes with the same signed file.
 
 ```sh
 python3 "$CTL" readback "$ID" --relays "$RELAY1" "$RELAY2"
 ```
+
+**Authentication-required relays.** `nostrctl readback` can report `MISSING` when the relay refuses anonymous reads. NIP-42 authentication identifies the signer to the relay. Only use it with an approved identity and destination. If the write was refused for lack of authentication, retry that relay alone.
+
+```sh
+nak verify < "$FILE" && nak event --auth "$RELAY" < "$FILE"
+```
+
+For authenticated readback, require the exact event ID in the response.
+
+```sh
+nak req --auth -i "$ID" "$RELAY"
+```
+
+For any `nak req` query, check stderr even on exit zero. Treat refusals and timeouts as inconclusive. Retry with `--auth` when authorized or report the unresolved check.
 
 **Check author closures directly.** In local tests, `nak git issue` v0.23.0 showed the repo owner's closure but still showed an issue as open after its non-maintainer author closed it. If status matters, query each relay and apply the [NIP-34 status rule](https://github.com/nostr-protocol/nips/blob/master/34.md#status) below.
 
