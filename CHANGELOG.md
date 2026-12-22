@@ -35,6 +35,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A broken relay address in a kind-10050 list no longer stops `nostrctl watch` or `reply`.
 - `nostrctl watch` and `reply` stop with an error when the DM relay lookup fails. They used the default relays without a warning.
 - A single `nostrctl watch --once` poll and a running `watch` keep each other's list of handled messages.
+- `nostrctl watch` looks for a sender's DM relay list on the general relays too. Replies could go to the agent's own inbox relay.
+- A running `nostrctl watch` reconnects every 10 minutes, so it hears relays again that were down.
+- A first `nostrctl watch` stops when it cannot read the waiting DMs. It passed them on as new later.
 - `nostrctl reply --mode note` rejects event IDs that are not hex.
 
 ## [0.5.0] - 2026-12-22

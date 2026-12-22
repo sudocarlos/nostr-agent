@@ -131,13 +131,25 @@ nostrctl_recipes() (
   # The agent's inbox relay asks for a login, and the operator's own list has a broken address
   IFS= read -r AGENTKEY < "$XDG_CONFIG_HOME/nostr-agent/agent.nsec"
   NOSTR_SECRET_KEY=$AGENTKEY nak event -k 10050 -t relay="$INBOX" "$A" < /dev/null >/dev/null 2>&1
-  NOSTR_SECRET_KEY=$OPKEY nak event -k 10050 -t "relay=ws://[abc" "$A" < /dev/null >/dev/null 2>&1
+  NOSTR_SECRET_KEY=$OPKEY nak event -k 10050 -t "relay=ws://[abc" -t relay=ws://op.example "$A" < /dev/null >/dev/null 2>&1
   NOSTR_SECRET_KEY=$OPKEY ctl reply --mode nip17 --to "$AGENT" --relay "$INBOX" --message locked >/dev/null 2>&1
   same "the inbox relay refuses strangers" "$(req -k 1059 -p "$AGENT" "$INBOX")" ""
-  same "a poll logs in to the inbox relay" "$(ctl watch --once --backfill --kinds dms --relay "$A" --state-file "$PWD/once.json" 2>/dev/null | jq -r .content)" locked
+  same "a poll logs in to the inbox relay, and replies go to the sender's" "$(ctl watch --once --backfill --kinds dms --relay "$A" --state-file "$PWD/once.json" 2>/dev/null | jq -c '[.content, .reply_hint.relays]')" '["locked",["ws://op.example"]]'
   python3 -B "$CTL" watch --backfill --kinds dms --relay "$A" --state-file "$PWD/live.json" < /dev/null > live.out 2>/dev/null & WATCH=$!
   for _ in 1 2 3 4 5 6 7 8 9 10; do [ -s live.out ] && break; sleep 1; done
   kill "$WATCH"; wait "$WATCH" 2>/dev/null
+  refuse "a first watch stops when it cannot read the waiting DMs" ctl watch --once --kinds dms --relay "$A" --dm-relay ws://127.0.0.1:1 --state-file "$PWD/first.json"
+  # One of two relays starts after watch; the 10 minutes between reconnects are cut to 1 second
+  LATE=ws://127.0.0.1:$((BASE_PORT + 7))
+  python3 -B -c 'import sys; sys.path.insert(0, sys.argv.pop(1)); import nostrctl; nostrctl.RECONNECT_SECONDS = 1; nostrctl.main()' "$(dirname "$CTL")" \
+    watch --kinds notes --relay "$A" --relay "$LATE" --state-file "$PWD/late.json" < /dev/null > late.out 2>/dev/null & WATCH=$!
+  sleep 1
+  nak serve --hostname 127.0.0.1 --port "$((BASE_PORT + 7))" < /dev/null > relay-late.log 2>&1 & pids+=($!)
+  curl -s -o /dev/null --retry 20 --retry-delay 1 --retry-connrefused "http://127.0.0.1:$((BASE_PORT + 7))/"
+  NOSTR_SECRET_KEY=$OPKEY nak event -k 1 -c "late relay" -p "$AGENT" "$LATE" < /dev/null >/dev/null 2>&1
+  for _ in $(seq 20); do [ -s late.out ] && break; sleep 1; done
+  kill "$WATCH"; wait "$WATCH" 2>/dev/null
+  same "a live watch finds a relay that was down" "$(jq -r .content late.out)" "late relay"
   refuse "watch does not start when the relay lookup fails" ctl watch --once --kinds dms --relay ws://127.0.0.1:1
   NOSTR_SECRET_KEY=$AGENTKEY nak event --auth -k 10050 -t relay="$A" "$INBOX" < /dev/null >/dev/null 2>&1
   same "the relay lookup logs in too" "$(ctl watch --once --backfill --kinds dms --relay "$INBOX" --state-file "$PWD/lookup.json" 2>/dev/null | jq -r .content)" ping

@@ -36,6 +36,8 @@ MAX_THREAD_CONTEXT = 10
 LOOKBACK_SECONDS = 3 * 24 * 3600
 # Senders may date a gift wrap up to two days back (NIP-59)
 DM_LOOKBACK_SECONDS = LOOKBACK_SECONDS + 2 * 24 * 3600
+# nak keeps streaming without a relay that was down or restarted, so watch reconnects regularly
+RECONNECT_SECONDS = 600
 SEEN_TTL_SECONDS = 7 * 24 * 3600
 DEBUG = False
 
@@ -907,6 +909,8 @@ def cmd_watch(args):
     if first_run and not args.backfill and "dms" in kinds:
         seed_args = _build_dms_nak_args(agent_hex, now_ts - DM_LOOKBACK_SECONDS, dm_relays, stream=False)
         res = run_nak(seed_args, timeout=30, env=sign_env, exit_on_timeout=False)
+        if res.returncode != 0:
+            _err("could not read the waiting DMs to skip them; start watch again once the relays answer")
         for ev in parse_jsonl_events(res.stdout):
             seen[ev["id"]] = now_ts
         save_seen_ids(seen_path, seen)
@@ -958,6 +962,10 @@ def cmd_watch(args):
                 active_procs.append(proc)
             log_thread = threading.Thread(target=_debug_lines, args=(proc.stderr or [],), daemon=True)
             log_thread.start()
+            reconnect = threading.Timer(RECONNECT_SECONDS, proc.terminate)
+            reconnect.daemon = True
+            if stream:
+                reconnect.start()
             try:
                 assert proc.stdout is not None
                 for raw_line in proc.stdout:
@@ -977,6 +985,7 @@ def cmd_watch(args):
             except subprocess.TimeoutExpired:
                 proc.kill()
             finally:
+                reconnect.cancel()
                 log_thread.join(timeout=5)
                 with procs_lock:
                     if proc in active_procs:
@@ -991,7 +1000,7 @@ def cmd_watch(args):
         ev_queue.put(("__done__", source_type))
 
     threads = []
-    last_note_ts = [(now_ts - LOOKBACK_SECONDS) if args.backfill else now_ts]
+    notes_since = (now_ts - LOOKBACK_SECONDS) if args.backfill else now_ts
     dm_relay_cache = {}
     dm_history = {}
     rate_buckets = {}
@@ -1001,7 +1010,12 @@ def cmd_watch(args):
             args=(
                 "note",
                 lambda: _build_notes_nak_args(
-                    senders, agent_hex, args.all_notes, last_note_ts[0], notes_relays, stream
+                    senders,
+                    agent_hex,
+                    args.all_notes,
+                    max(notes_since, int(time.time()) - LOOKBACK_SECONDS),
+                    notes_relays,
+                    stream,
                 ),
             ),
             daemon=True,
@@ -1063,7 +1077,8 @@ def cmd_watch(args):
                     reply_relays = cached[0]
                 else:
                     try:
-                        reply_relays = resolve_dm_relays(rumor["pubkey"], dm_relays, sign_env)
+                        lookup_relays = list(dict.fromkeys(notes_relays + dm_relays))
+                        reply_relays = resolve_dm_relays(rumor["pubkey"], lookup_relays, sign_env)
                         dm_relay_cache[rumor["pubkey"]] = (reply_relays, now_ev)
                     except ConnectionError as e:
                         _debug(e)
@@ -1089,9 +1104,6 @@ def cmd_watch(args):
                 trust = classify_sender(ev.get("pubkey"), op_hex, allow_hex, agent_hex=agent_hex)
                 if not trust:
                     continue
-                ev_ts = int(ev.get("created_at", 0))
-                if ev_ts > last_note_ts[0]:
-                    last_note_ts[0] = ev_ts
                 root_id, ancestor_ids = extract_thread_e_tags(ev.get("tags", []))
                 thread_ctx = fetch_note_thread(ancestor_ids, notes_relays)
                 payload = normalize_watch_event(
