@@ -20,8 +20,8 @@
 5. **Hand the invoice to the operator** (QR/URI); never pay it autonomously.
 6. **Verify receipts** — kind-9735 events published by the LNURL service:
    ```sh
-   nak req -k 9735 -e <event-id> $NOSTR_RELAYS
-   nak req -k 9735 -a <a-tag-value> $NOSTR_RELAYS
+   nak req -k 9735 -e <event-id> $NOSTR_RELAYS < /dev/null
+   nak req -k 9735 -a <a-tag-value> $NOSTR_RELAYS < /dev/null
    ```
    Sum sats from the `amount` tag, else the BOLT11 in the description, else the zap request description.
 

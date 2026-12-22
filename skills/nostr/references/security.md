@@ -22,10 +22,10 @@ Relays are untrusted pipes — any matching event can be returned. A `d`-tag alo
 
 ```sh
 # BAD — anyone can publish kind 30078 with this d-tag and spoof state:
-nak req -k 30078 -d app-admins $NOSTR_RELAYS
+nak req -k 30078 -d app-admins $NOSTR_RELAYS < /dev/null
 
 # GOOD — constrain to the trusted author pubkey set:
-nak req -k 30078 -a <owner-pubkey> -d app-admins $NOSTR_RELAYS
+nak req -k 30078 -a <owner-pubkey> -d app-admins $NOSTR_RELAYS < /dev/null
 ```
 
 Always constrain `-a` / `authors` when querying:
@@ -41,9 +41,9 @@ NIP-72 is unrecommended. Use NIP-29 for new work, and this only for existing NIP
 
 ```sh
 # 1. Fetch community definition constrained to its owner:
-nak req -k 34550 -a <owner> -d <community-id> $NOSTR_RELAYS
+nak req -k 34550 -a <owner> -d <community-id> $NOSTR_RELAYS < /dev/null
 # 2. Extract 'p' tags with role "moderator", then query approvals ONLY from mods + owner:
-nak req -k 4550 -a <mod1> -a <mod2> -a <owner> -t a=<a-tag-value> $NOSTR_RELAYS
+nak req -k 4550 -a <mod1> -a <mod2> -a <owner> -t a=<a-tag-value> $NOSTR_RELAYS < /dev/null
 ```
 
 ## Pre-ship checklist

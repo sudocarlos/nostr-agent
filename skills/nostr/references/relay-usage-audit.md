@@ -5,7 +5,7 @@ Pipeline: kind-3 contacts -> NIP-65 (kind-10002) relay lists -> NIP-11 software 
 
 ## Steps
 
-1. **Contact list (kind 3):** Fetch kind 3 from several relays with `nak req -k 3 -a <npub> <relay-1> <relay-2>`, keep the newest event and extract its unique `p` tags.
+1. **Contact list (kind 3):** Fetch kind 3 from several relays with `nak req -k 3 -a <npub> <relay-1> <relay-2> < /dev/null`, keep the newest event and extract its unique `p` tags.
 2. **NIP-65 tally (kind 10002):**
    - Chunk authors (~50–75 pubkeys per filter): some relays return empty EOSE for oversized author arrays.
    - Expect partial coverage on any single pass: relays fail differently across passes (HTTP 503s are transient, handshake timeouts can be sticky). Run a second pass against an alternate relay set and dedupe by `(pubkey, latest created_at)`.

@@ -112,6 +112,8 @@ nostrctl_recipes() (
   AGENT=$(ctl identity show --json | jq -r .pubkey)
   same "agent key file is private" "$(ls -l "$XDG_CONFIG_HOME/nostr-agent/agent.nsec" | cut -c1-10)" "-rw-------"
   NOSTR_SECRET_KEY=$OPKEY ctl reply --mode nip17 --to "$AGENT" --relay "$A" --message ping >/dev/null 2>&1
+  same "a first watch without --backfill hides a waiting DM" "$(ctl watch --once --kinds dms --relay "$A" --state-file "$PWD/other.json" 2>/dev/null)" ""
+  same "a slow callback is killed at the adapter's limit" "$(ctl watch --once --backfill --kinds dms --relay "$A" --state-file "$PWD/slow.json" --on-event "python3 $(dirname "$CTL")/on_event_conversation.py --harness cmd --timeout 1 -- sleep 5" 2>&1 | grep -c 'timed out after 1s')" 1
   same "watch receives the operator's DM" "$(ctl watch --once --backfill --kinds dms --relay "$A" 2>/dev/null | jq -r .content)" ping
   same "watch skips a DM it has seen" "$(ctl watch --once --kinds dms --relay "$A" 2>/dev/null)" ""
   check "reply" ctl reply --mode nip17 --to "$OP" --relay "$A" --message pong

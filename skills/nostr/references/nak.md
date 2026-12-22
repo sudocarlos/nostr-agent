@@ -21,20 +21,20 @@ Why `nak` saves tokens and avoids bugs: every subcommand executes a complete Nos
 
 ```sh
 # Profile content, filtered in-process:
-nak req --jq .content --jq-raw -k 0 -l 1 -a <hex|npub> wss://relay.primal.net
+nak req --jq .content --jq-raw -k 0 -l 1 -a <hex|npub> wss://relay.primal.net < /dev/null
 
 # With NIP-42 auth:
-nak req --auth -k 10002 -a <pubkey> wss://relay.example.com
+nak req --auth -k 10002 -a <pubkey> wss://relay.example.com < /dev/null
 
 # Deep history, paginating until EOSE:
-nak req -k 1 -a <pubkey> -l 500 --paginate $NOSTR_RELAYS
+nak req -k 1 -a <pubkey> -l 500 --paginate $NOSTR_RELAYS < /dev/null
 
 # Only IDs, or only events missing from a local JSONL (NIP-77):
-nak req --ids-only -k 1 -a <pubkey> $NOSTR_RELAYS
-nak req --only-missing ./events.jsonl -k 1 $NOSTR_RELAYS
+nak req --ids-only -k 1 -a <pubkey> $NOSTR_RELAYS < /dev/null
+nak req --only-missing ./events.jsonl -k 1 $NOSTR_RELAYS < /dev/null
 
 # Auto-discover the author's write relays (NIP-65 outbox):
-nak req --outbox -k 0 -a <pubkey>
+nak req --outbox -k 0 -a <pubkey> < /dev/null
 ```
 
 ### Verified `nak req` gotchas

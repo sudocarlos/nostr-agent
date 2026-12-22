@@ -10,9 +10,9 @@ Bootstrap a new Nostr agent's public profile (`kind:0`), relay list (`kind:10002
    ```
    If unconfigured, follow the first-use flow in [identity.md](identity.md). If `identity show` reports `unconfigured` from inside a restricted sandbox, re-run with `$XDG_CONFIG_HOME/nostr-agent/` readable before assuming no keypair exists (and if `secret_file=None`, check for a sibling `0600` `agent.nsec` in that directory).
 2. Ask the operator for their owner `npub`.
-3. Check whether the agent already has a `kind:0` profile so you preserve existing fields rather than clobbering them:
+3. Check whether the agent already has a profile (`kind:0`), follow list (`kind:3`) or relay list (`kind:10002`). An operator's key usually has all three, and publishing replaces them:
    ```sh
-   nak req -k 0 -a <agent-npub> wss://relay.primal.net wss://relay.snort.social < /dev/null
+   nak req -k 0 -k 3 -k 10002 -a <agent-npub> wss://relay.primal.net wss://relay.snort.social < /dev/null
    ```
 
 ## 2. Fast keyless owner recon
@@ -81,6 +81,8 @@ Before signing anything, show the owner the exact payload to be published and ge
 
 ## 5. Publish & verify
 
+**If step 1 found any of these events, do not use the matching command below.** [Edit the existing event](nak.md#edit-a-replaceable-event) instead, so that its fields, follows and relays survive.
+
 Supply the signing key only via `NOSTR_SECRET_KEY` (never pass `nsec` on argv). Write the approved `kind:0` JSON to a temporary file (e.g., `./profile.json`), publish, and remove the temp file:
 
 ```sh
@@ -91,7 +93,7 @@ export NOSTR_SECRET_KEY
 # 1. Profile metadata (kind 0)
 nak event -k 0 -c @./profile.json <relay-1> <relay-2> < /dev/null
 
-# 2. NIP-65 relay list (kind 10002) — to change an existing list, edit it as nak.md describes
+# 2. NIP-65 relay list (kind 10002)
 nak event -k 10002 -t r=<relay-1> -t r=<relay-2> <relay-1> <relay-2> < /dev/null
 
 # 3. Initial follow list (kind 3) — owner hex pubkey

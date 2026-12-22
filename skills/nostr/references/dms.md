@@ -13,7 +13,7 @@ See [NIP-44 encryption and NIP-59 gift wrapping](nip44-59-encryption.md) for the
 ### Look up the recipient's DM inbox relays
 
 ```sh
-nak req -k 10050 -a "$RECIPIENT" -l 1 wss://relay.primal.net wss://relay.snort.social
+nak req -k 10050 -a "$RECIPIENT" -l 1 wss://relay.primal.net wss://relay.snort.social < /dev/null
 ```
 
 ## Delivery & security rules

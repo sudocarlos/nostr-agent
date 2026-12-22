@@ -153,6 +153,16 @@ test("skills pass strict hygiene", () => {
     }
   }
 
+  // With a pipe on stdin, nak req and nak event do nothing and exit 0
+  for (const file of walkFiles(path.join(rootDir, "skills")).filter((f) => f.endsWith(".md"))) {
+    for (const [, block] of fs.readFileSync(file, "utf8").matchAll(/```sh\r?\n([\s\S]*?)```/g)) {
+      for (const line of block.split(/\r?\n/)) {
+        if (!/^\s*nak (req|event)\b/.test(line)) continue;
+        assert.match(line, /\s<\s/, `${path.relative(rootDir, file)} must redirect stdin: ${line.trim()}`);
+      }
+    }
+  }
+
   // Every skill folder must have a SKILL.md whose frontmatter name matches its directory
   for (const entry of fs.readdirSync(path.join(rootDir, "skills"), { withFileTypes: true })) {
     if (!entry.isDirectory()) continue;
