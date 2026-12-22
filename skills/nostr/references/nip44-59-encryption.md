@@ -1,38 +1,29 @@
-# Nostr Encryption (NIP-44 & NIP-59 via `nak`)
+# NIP-44 encryption and NIP-59 gift wrapping
 
-Use NIP-44 for all new encrypted payloads and NIP-59 for gift-wrapped events (including NIP-17 DMs). Never put key material on command-line arguments, and never log decrypted plaintext into shared workspaces or chat logs.
+Use NIP-44 for new encrypted payloads and NIP-59 for gift-wrapped events. Load the approved key through [`NOSTR_SECRET_KEY`](nak.md#key-custody--version). Keep keys and plaintext out of command arguments, shared files, logs and chat transcripts.
 
-## NIP-44 (preferred)
+## Encrypt and decrypt with NIP-44
 
-NIP-44 is the modern authenticated encryption scheme for Nostr.
+Pass the other party's pubkey (hex or npub) with `-p`. Encrypt to the recipient and decrypt incoming ciphertext with the sender's pubkey. These examples read one line from stdin. Send decrypted output only to a private consumer.
 
 ```sh
-# Encrypt for a recipient (hex or npub peer pubkey):
-nak encrypt -p <recipient-pubkey> 'hello world'
-
-# Decrypt (peer pubkey is ALWAYS the author of the ciphertext):
-nak decrypt -p <sender-pubkey> <base64-ciphertext>
+nak encrypt -p "$RECIPIENT" < plaintext.txt > ciphertext.txt
+nak decrypt -p "$SENDER" < ciphertext.txt
 ```
 
-Key rules:
-- `peer` is always the **other** party's pubkey. For encrypt-to-self (private drafts), pass your own pubkey.
-- `nak` performs crypto in-process using `NOSTR_SECRET_KEY` — store ciphertext durably, never plaintext.
+For private drafts, use your own pubkey in both directions. Store only the ciphertext in a kind-30078 event. Anyone with relay access can read that ciphertext.
 
-## NIP-59 gift wraps (NIP-17 DM layers)
+## Wrap and unwrap with NIP-59
+
+For [NIP-17 DMs](../../nostr-dms/SKILL.md), start with an unsigned kind-14 rumor in a private location. Publish only the resulting kind-1059 wrap to the recipient's inbox relays. To receive, fetch wraps tagged with your pubkey and pass each to the unwrap command.
 
 ```sh
-nak gift wrap -p <recipient-pubkey> < rumor.json
+nak gift wrap -p "$RECIPIENT" < rumor.json > wrap.json
 nak gift unwrap < wrap.json
 ```
 
-A gift wrap decrypts layer by layer: outer kind-1059 gift wrap (ephemeral sender) -> inner kind-13 seal (real sender) -> kind-14 unsigned rumor. Each layer's `peer` is the sender of that specific layer.
+The outer wrap uses an ephemeral sender key. The kind-13 seal uses the real sender's key. Unwrapping returns the unsigned rumor in plaintext. Keep it out of files that automation might upload or commit.
 
-## NIP-04 (unrecommended — legacy only)
+## Legacy NIP-04
 
-- NIP-04 is marked unrecommended in the Nostr NIPs index. `nak` exposes `--nip04` strictly for legacy interop — never use it for new work.
-- Decline NIP-04 for new work and offer NIP-44 / NIP-17 instead. Only touch NIP-04 when explicitly required for legacy client interop.
-
-## Common patterns
-
-- **Encrypt-to-self (private app data / drafts):** Encrypt with `nak encrypt -p <own-pubkey> '<content>'`, then publish a kind-30078 event whose `content` is the ciphertext. The ciphertext is public on relays; confidentiality rests entirely on NIP-44 and key custody.
-- **Incoming NIP-17 DMs:** Fetch kind-1059 events tagged `#p <own-pubkey>`, unwrap with `nak gift unwrap`, and keep decrypted output out of files that automation could upload or commit.
+NIP-04 (kind 4) exposes metadata and uses malleable CBC encryption. Use `--nip04` only when explicitly required for legacy client interoperability. Choose NIP-44 and NIP-17 for new work.

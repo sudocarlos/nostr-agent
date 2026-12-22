@@ -21,7 +21,7 @@ Load for any protocol-level Nostr task: events, event kinds, NIP compliance, rel
 ## NIP-lookup workflow (do this before implementing)
 
 1. Check the live NIPs index (`nak nip` or `https://raw.githubusercontent.com/nostr-protocol/nips/master/README.md`) — never cite a NIP number from memory.
-2. Respect **unrecommended** NIPs (struck through in the index, e.g. NIP-04, NIP-26, NIP-28, NIP-96): do not use them for new work.
+2. Respect **unrecommended** NIPs (struck through in the index, e.g. NIP-26, NIP-28, NIP-96): do not use them for new work.
 3. Read the specific NIP spec (`nak nip <n>`) and check event kinds via `nak kind <n>` or `https://github.com/nostr-protocol/registry-of-kinds`.
 
 ## Core CLI tooling (`nak` + `nostrctl.py`)
