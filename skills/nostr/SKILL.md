@@ -65,6 +65,7 @@ Read the one file that fits the task.
 |---|---|
 | Agent keys, `ngit` login, watching and replying | [identity.md](references/identity.md) |
 | `nak` recipes and traps | [nak.md](references/nak.md) |
+| Rehearse on local relays with a throwaway key | [local-testing.md](references/local-testing.md) |
 | Set up an agent's public profile | [profile-bootstrap.md](references/profile-bootstrap.md) |
 | Build or review a client UI, or query trusted events | [security.md](references/security.md) |
 | Direct messages and NIP-05 | [dms.md](references/dms.md) |
