@@ -49,6 +49,7 @@ git -c nostr.signer=nostr-agent push origin main
 git ls-remote https://<grasp-server>/<npub>/<repo>.git refs/heads/main
 ```
 
+- **`ngit init` publishes at once and takes over `origin`.** It keeps an existing `origin` under another name, so `git push origin` no longer reaches the old host.
 - **Exit 0 does not prove a push landed.** `git push` and `ngit sync` report success when a server rejects it. Run `git ls-remote` on every server and compare with `git rev-parse main`.
 - **Pushing a merge publishes its status.** Do not publish another one.
 - **`Fixes #<id>` in a pushed commit resolves that issue under your signature.**

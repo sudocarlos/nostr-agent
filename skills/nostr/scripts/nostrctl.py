@@ -406,6 +406,13 @@ def cmd_identity_init(args):
     os.makedirs(_identity_dir(), mode=0o700, exist_ok=True)
 
     if args.generate:
+        # identity.json can be missing or damaged while the key is still the only copy
+        if os.path.exists(_default_key_path()) and not args.force:
+            _err(
+                f"key file already exists: {_default_key_path()} — reuse it with --nsec-file, or "
+                "pass --force only if the operator explicitly asked to replace it",
+                code=2,
+            )
         gen = run_nak(["key", "generate"], timeout=15)
         if gen.returncode != 0 or not gen.stdout.strip():
             _err(gen.stderr.strip() or "nak key generate failed", code=1)
@@ -685,6 +692,8 @@ def unwrap_gift_wrap(wrap_ev, env, timeout=20):
         env=env,
         exit_on_timeout=False,
     )
+    if res.returncode == 124:
+        raise TimeoutError
     if res.returncode != 0 or not res.stdout.strip():
         _debug(f"gift unwrap failed for {wrap_ev.get('id', '?')}: {res.stderr.strip()}")
         return None
@@ -998,7 +1007,14 @@ def cmd_watch(args):
 
             now_ev = int(time.time())
             if source_type == "dm":
-                rumor = unwrap_gift_wrap(ev, sign_env)
+                try:
+                    rumor = unwrap_gift_wrap(ev, sign_env)
+                except TimeoutError:
+                    print(
+                        f"[nostrctl: signer timed out on {outer_id}; left unseen, retry with --backfill]",
+                        file=sys.stderr,
+                    )
+                    continue
                 if not rumor:
                     seen[outer_id] = now_ev
                     save_seen_ids(seen_path, seen)

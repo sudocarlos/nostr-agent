@@ -231,7 +231,8 @@ test("skills pass strict hygiene", () => {
 
 test("nostrctl.py passes AST and offline unit checks", () => {
   const pyUnitScript = `
-import contextlib, io, json, os, sys, tempfile
+import contextlib, io, json, os, subprocess, sys, tempfile
+from unittest.mock import patch
 
 sys.path.insert(0, sys.argv[1])
 import nostrctl
@@ -377,6 +378,27 @@ with tempfile.TemporaryDirectory() as tmpdir:
             os.environ.pop("XDG_CONFIG_HOME", None)
         else:
             os.environ["XDG_CONFIG_HOME"] = old_xdg
+
+# --generate never replaces a key that identity.json no longer points to
+with tempfile.TemporaryDirectory() as tmpdir:
+    with patch.dict(os.environ, XDG_CONFIG_HOME=tmpdir):
+        key_path = nostrctl._default_key_path()
+        nostrctl._write_secret_file(key_path, "only-copy")
+        with contextlib.redirect_stderr(io.StringIO()) as err:
+            try:
+                nostrctl.main(["identity", "init", "--generate"])
+                raise AssertionError("expected SystemExit when agent.nsec exists")
+            except SystemExit as exc:
+                assert exc.code == 2 and "already exists" in err.getvalue()
+        assert open(key_path).read() == "only-copy\\n"
+
+# a signer timeout must stay distinguishable from a wrap that cannot be opened
+for code, stops in ((124, True), (1, False)):
+    with patch.object(nostrctl, "run_nak", return_value=subprocess.CompletedProcess([], code, "", "")):
+        try:
+            assert nostrctl.unwrap_gift_wrap({"id": "1" * 64}, {}) is None and not stops
+        except TimeoutError:
+            assert stops
 
 # watch helpers: classify_sender, normalize_watch_event, seen pruning
 assert nostrctl.classify_sender(fiatjaf_hex, fiatjaf_hex, ["b" * 64], agent_hex="a" * 64) == "operator"

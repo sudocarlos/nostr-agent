@@ -49,7 +49,7 @@ def build_prompt(ev):
         reply_cmd_parts += ["--root", str(hint["root_id"])]
     for r in relay_list:
         reply_cmd_parts += ["--relay", r]
-    reply_cmd_parts += ["--message", "<your reply text>"]
+    reply_cmd_parts += ["--message", "-", "<", "reply.txt"]
     reply_cmd = " ".join(reply_cmd_parts)
 
     lines = [
@@ -59,7 +59,7 @@ def build_prompt(ev):
         f"Reply mode: {mode} -> {to_pub} via {relays_str}",
         "",
         "IMPORTANT — Delivery requirement:",
-        "This conversation is NOT auto-bridged back to Nostr. You MUST send your response back to the sender over Nostr using:",
+        "This conversation is NOT auto-bridged back to Nostr. You MUST write your response to reply.txt and send it to the sender over Nostr using:",
         f"  {reply_cmd}",
         "(Because this reads $XDG_CONFIG_HOME/nostr-agent/ and publishes to relays, run it outside the terminal sandbox if sandboxed.)",
     ]
