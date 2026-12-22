@@ -27,6 +27,8 @@ IFS= read -r NOSTR_SECRET_KEY < /path/to/0600/agent.nsec
 export NOSTR_SECRET_KEY
 ```
 
+With a `bunker://` key, a failed `nak` call prints the whole address, secret included. Add `2> nak.err`, in a private folder outside any git repo, and read it only through `sed 's#bunker://[^ ]*#bunker://<redacted>#' nak.err`.
+
 ## Use the identity with ngit
 
 This stores a second copy of the key, in the system keychain or a plaintext file. Ask the operator first.

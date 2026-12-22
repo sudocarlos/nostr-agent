@@ -33,7 +33,9 @@ DEFAULT_RELAYS = ["wss://relay.primal.net", "wss://relay.snort.social"]
 MAX_ALLOWLIST = 20
 MAX_SEEN_IDS = 10000
 MAX_THREAD_CONTEXT = 10
-DM_LOOKBACK_SECONDS = 3 * 24 * 3600
+LOOKBACK_SECONDS = 3 * 24 * 3600
+# Senders may date a gift wrap up to two days back (NIP-59)
+DM_LOOKBACK_SECONDS = LOOKBACK_SECONDS + 2 * 24 * 3600
 SEEN_TTL_SECONDS = 7 * 24 * 3600
 DEBUG = False
 
@@ -777,6 +779,12 @@ def dispatch_event(payload, on_event_cmd, timeout=120):
 
 
 def _resolve_agent_pubkey(saved, env):
+    # The loaded key wins over identity.json: another identity's DMs would fail to open and be dropped
+    key = (env or {}).get("NOSTR_SECRET_KEY", "")
+    if key and not key.startswith("bunker://"):
+        pub = run_nak(["key", "public"], stdin_text=key + "\n", timeout=15)
+        lines = pub.stdout.split()
+        return lines[0].lower() if pub.returncode == 0 and lines else None
     if saved and saved.get("pubkey"):
         return saved["pubkey"].lower()
     if saved and saved.get("npub"):
@@ -784,10 +792,6 @@ def _resolve_agent_pubkey(saved, env):
             return npub_to_hex(saved["npub"])
         except ValueError:
             pass
-    if env and env.get("NOSTR_SECRET_KEY"):
-        pub = run_nak(["key", "public"], stdin_text=env["NOSTR_SECRET_KEY"] + "\n", timeout=15)
-        if pub.returncode == 0 and pub.stdout.strip():
-            return pub.stdout.strip().splitlines()[0].strip().lower()
     return None
 
 
@@ -888,7 +892,7 @@ def cmd_watch(args):
     seen = load_seen_ids(seen_path, now=now_ts)
     nak_bin = find_nak()
 
-    # Cold-start: seed existing 3-day DM wraps without triggering callbacks unless --backfill
+    # Cold-start: seed existing DM wraps without triggering callbacks unless --backfill
     if first_run and not args.backfill and "dms" in kinds:
         seed_args = _build_dms_nak_args(agent_hex, now_ts - DM_LOOKBACK_SECONDS, dm_relays, stream=False)
         res = run_nak(seed_args, timeout=30, exit_on_timeout=False)
@@ -975,7 +979,7 @@ def cmd_watch(args):
         ev_queue.put(("__done__", source_type))
 
     threads = []
-    last_note_ts = [(now_ts - DM_LOOKBACK_SECONDS) if args.backfill else now_ts]
+    last_note_ts = [(now_ts - LOOKBACK_SECONDS) if args.backfill else now_ts]
     dm_relay_cache = {}
     dm_history = {}
     rate_buckets = {}
@@ -1127,6 +1131,10 @@ def cmd_reply(args):
 
     if args.mode == "note" and not args.reply_to:
         _err("--reply-to <event-id> is required for --mode note", code=2)
+    if args.mode == "note":
+        for ev_id in filter(None, (args.reply_to, args.root)):
+            if not re.fullmatch(r"[0-9a-fA-F]{64}", ev_id):
+                _err(f"event id must be 64 hex characters, got {ev_id!r}; convert it with `nak decode`", code=2)
 
     if args.dry_run:
         plan = {

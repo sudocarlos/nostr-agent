@@ -133,4 +133,4 @@ See [NIP-44 encryption and NIP-59 gift wrapping](nip44-59-encryption.md) for com
 - `nak relay <url>` — fetch NIP-11 relay info JSON (add `--nip66=open,read,nip11` to probe it; without an `rtt-read` tag in the output, the read failed).
 - `nak blossom upload -s <server> <file>` — upload/manage blobs on Blossom servers.
 - `nak serve` — local in-memory relay for tests (`--negentropy`, `--grasp`, `--blossom`).
-- NIP-46 remote signing: load the `bunker://` URI into `NOSTR_SECRET_KEY` from a `0600` file. `NOSTR_CLIENT_KEY` sets the client key.
+- NIP-46 remote signing: load the `bunker://` URI into `NOSTR_SECRET_KEY` from a `0600` file, and [keep it out of error output](identity.md#sign-with-the-saved-key). `NOSTR_CLIENT_KEY` sets the client key.

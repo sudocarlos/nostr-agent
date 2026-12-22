@@ -231,7 +231,7 @@ test("skills pass strict hygiene", () => {
 
 test("nostrctl.py passes AST and offline unit checks", () => {
   const pyUnitScript = `
-import contextlib, io, json, os, subprocess, sys, tempfile
+import contextlib, io, json, os, subprocess, sys, tempfile, time
 from unittest.mock import patch
 
 sys.path.insert(0, sys.argv[1])
@@ -423,6 +423,22 @@ echo '{"id":"%s","kind":1059}'
     assert res.stderr.count("bunker://<redacted>") == 2, res.stderr
     assert "FAKE" not in res.stdout + res.stderr
     assert "1" * 64 not in nostrctl.load_seen_ids(seen_file)
+    # gift wraps can be dated two days back, so three days of DMs need five days of wraps
+    since = int(res.stderr.split("WATCH ")[1].split(" -s ")[1].split()[0])
+    assert 0 <= time.time() - since - 5 * 24 * 3600 < 60, since
+
+# the inbox follows the loaded key; a bunker needs the saved pubkey
+with patch.object(nostrctl, "run_nak", return_value=subprocess.CompletedProcess([], 0, "b" * 64 + "\\n", "")):
+    for key, want in (("c" * 64, "b" * 64), ("bunker://abc", "a" * 64)):
+        assert nostrctl._resolve_agent_pubkey({"pubkey": "a" * 64}, {"NOSTR_SECRET_KEY": key}) == want
+
+# a bech32 id would publish a broken e tag
+with contextlib.redirect_stderr(io.StringIO()) as err:
+    try:
+        nostrctl.main(["reply", "--mode", "note", "--to", fiatjaf_npub, "--reply-to", "nevent1abc", "--message", "hi", "--dry-run"])
+        raise AssertionError("expected SystemExit for a bech32 event id")
+    except SystemExit as exc:
+        assert exc.code == 2 and "nak decode" in err.getvalue()
 
 # watch helpers: classify_sender, normalize_watch_event, seen pruning
 assert nostrctl.classify_sender(fiatjaf_hex, fiatjaf_hex, ["b" * 64], agent_hex="a" * 64) == "operator"
