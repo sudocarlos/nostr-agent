@@ -56,7 +56,7 @@ git ls-remote https://<grasp-server>/<npub>/<repo>.git refs/heads/main
 
 ## Publish
 
-Publish to a few healthy relays, then read the event back from each one. Add `< /dev/null` to `nak req`, and to `nak event` when you build the event from flags: with a pipe on stdin they do nothing and still exit 0. Fetch the newest profile, follow list or relay list before replacing it, and keep its other fields.
+Publish to a few healthy relays, then read the event back from each one ([DMs differ](references/dms.md#delivery--security-rules)). Add `< /dev/null` to `nak req`, and to `nak event` when you build the event from flags: with a pipe on stdin they do nothing and still exit 0. Fetch the newest profile, follow list or relay list before replacing it, and keep its other fields.
 
 ## References
 

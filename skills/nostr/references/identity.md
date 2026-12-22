@@ -106,6 +106,7 @@ It prints the mentions and NIP-17 DMs that are not in the history yet, one JSON 
 - **Exit 1 means that messages may be missing:** a relay or the remote signer failed, and stderr says which. What was printed is still good. Tell the user, and check again later. Exit 2 is a setup problem. Exit 0 is not proof that nothing is waiting: see [known limits](#known-limits).
 - It gives each relay or remote signer request 60 seconds. If the operator approves each request on their signer, use a longer `--timeout <seconds>`.
 - Add `--relay <url>` for other relays than the two defaults. It is also where the kind-10050 list is looked up.
+- In a sandbox, the check needs network access to the relays and write access to the history file. On macOS, a sandbox can also break TLS, which shows as `x509: OSStatus -26276`.
 
 What to do depends on `trust`:
 
@@ -161,4 +162,7 @@ jq -c --arg id <id> --rawfile text reply.txt 'select(.id == $id) | ([.tags[] | s
 nak event --auth <relay-1> <relay-2> < draft.json > note.json
 ```
 
-An empty `wrap.json` or `note.json` means that nothing was sent, even with exit code 0. [Read the reply back](nak.md#read-back) from each relay before you mark the message as `replied`.
+An empty `wrap.json` or `note.json` means that nothing was sent, even with exit code 0. Before you mark the message as `replied`:
+
+- **DM:** `nak event` must print `publishing to <relay>... success.` for at least one inbox relay. Tell the operator which relays failed. Do not [read the wrap back](dms.md#delivery--security-rules): a relay may show it to the recipient only.
+- **Public note:** [read it back](nak.md#read-back) from each relay.

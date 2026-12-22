@@ -19,8 +19,8 @@ nak req -k 10050 -a "$RECIPIENT" -l 1 wss://relay.primal.net wss://relay.snort.s
 ## Delivery & security rules
 
 - **Always resolve the recipient's kind-10050 relay list first:** Publish gift wraps to their declared DM inbox relays, not arbitrary public relays. Fall back to their NIP-65 read relays only if no kind-10050 exists.
-- **Relay acceptance & deduplication:** Public relays can time out or drop older wraps; publish to 2–3 healthy relays and read the wrap back from each. [Checking the inbox](identity.md#check-the-inbox) handles the lookback window, deduplication and sender verification. In your own code, deduplicate by outer gift-wrap event ID globally to avoid double-processing across relays or reconnects.
-- **Privacy:** Never write decrypted DM text to shared files, git repos or chat transcripts.
+- **Relay acceptance & deduplication:** Public relays can time out or drop older wraps; publish to the recipient's inbox relays and count `nak event`'s `success.` line as delivery to that relay. Reading the wrap back is not a test: [NIP-17](https://github.com/nostr-protocol/nips/blob/master/17.md) says relays should serve kind 1059 to the `p`-tagged recipient only. [Checking the inbox](identity.md#check-the-inbox) handles the lookback window, deduplication and sender verification. In your own code, deduplicate by outer gift-wrap event ID globally to avoid double-processing across relays or reconnects.
+- **Privacy:** You may show or summarize decrypted DM text to the operator in chat. Keep it out of lasting or shared files, logs, git repos, and anything published or sent to anyone else.
 - **Client compatibility note:** Some specialized chat apps use custom pairwise/double-ratchet protocols and do not ingest standard NIP-17 gift wraps; confirm the peer's client supports NIP-17 before assuming silent delivery failure is a relay bug.
 
 ## NIP-05 identity (`/.well-known/nostr.json`)

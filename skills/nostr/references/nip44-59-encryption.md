@@ -1,6 +1,6 @@
 # NIP-44 encryption and NIP-59 gift wrapping
 
-Use NIP-44 for new encrypted payloads and NIP-59 for gift-wrapped events. Load the approved key through [`NOSTR_SECRET_KEY`](nak.md#key-custody--version). Keep keys and plaintext out of command arguments, shared files, logs and chat transcripts.
+Use NIP-44 for new encrypted payloads and NIP-59 for gift-wrapped events. Load the approved key through [`NOSTR_SECRET_KEY`](nak.md#key-custody--version). Keep keys and plaintext out of command arguments, shared files and logs, and keys out of chat transcripts. For DM text in chat, see the [privacy rule](dms.md#delivery--security-rules).
 
 ## Encrypt and decrypt with NIP-44
 
