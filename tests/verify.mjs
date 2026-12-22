@@ -7,6 +7,16 @@ import { fileURLToPath } from "node:url";
 
 const rootDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 
+const manifests = [
+  "plugin.json",
+  ".antigravity-plugin/plugin.json",
+  ".claude-plugin/plugin.json",
+  ".claude-plugin/marketplace.json",
+  ".codex-plugin/plugin.json",
+  ".agents/plugins/marketplace.json",
+  "package.json",
+];
+
 function readText(relPath) {
   return fs.readFileSync(path.join(rootDir, relPath), "utf8");
 }
@@ -32,16 +42,7 @@ function walkFiles(dir) {
 test("all JSON manifests parse cleanly, sync versions, and resolve existing paths", () => {
   assert.equal(fs.existsSync(path.join(rootDir, "plugin.json")), true, "root plugin.json (Hermes Portable Agent Plugins v1) must exist");
 
-  const jsonFiles = [
-    "plugin.json",
-    ".antigravity-plugin/plugin.json",
-    ".claude-plugin/plugin.json",
-    ".claude-plugin/marketplace.json",
-    ".codex-plugin/plugin.json",
-    ".agents/plugins/marketplace.json",
-    "package.json",
-  ];
-  const parsed = Object.fromEntries(jsonFiles.map((f) => [f, readJson(f)]));
+  const parsed = Object.fromEntries(manifests.map((f) => [f, readJson(f)]));
 
   assert.equal(parsed["plugin.json"].name, "nostr-agent");
   assert.equal(parsed["plugin.json"].name, parsed[".antigravity-plugin/plugin.json"].name);
@@ -91,15 +92,6 @@ test("nothing is injected into sessions: no manifest references hooks or rules",
   for (const rel of ["hooks.json", "hooks", "rules"]) {
     assert.equal(fs.existsSync(path.join(rootDir, rel)), false, `${rel} would inject context into every session`);
   }
-  const manifests = [
-    "plugin.json",
-    ".antigravity-plugin/plugin.json",
-    ".claude-plugin/plugin.json",
-    ".claude-plugin/marketplace.json",
-    ".codex-plugin/plugin.json",
-    ".agents/plugins/marketplace.json",
-    "package.json",
-  ];
   for (const rel of manifests) {
     assert.doesNotMatch(readText(rel), /"(hooks|rules)"\s*:/, `${rel} must not declare hooks or rules`);
   }

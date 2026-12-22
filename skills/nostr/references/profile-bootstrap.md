@@ -12,8 +12,10 @@ Bootstrap a new Nostr agent's public profile (`kind:0`), relay list (`kind:10002
 2. Ask the operator for their owner `npub`.
 3. Check whether the agent already has a profile (`kind:0`), follow list (`kind:3`) or relay list (`kind:10002`). An operator's key usually has all three, and publishing replaces them:
    ```sh
-   nak req -k 0 -k 3 -k 10002 -a <agent-npub> wss://relay.primal.net wss://relay.snort.social < /dev/null
+   nak relays --write <agent-npub>
+   nak req -k 0 -k 3 -k 10002 -a <agent-npub> <write-relay-1> <write-relay-2> wss://relay.primal.net wss://relay.snort.social < /dev/null
    ```
+   An empty result does not prove that nothing exists: a relay may be down or never have had the event. For a key that is not newly generated, ask the operator before you publish a kind you did not find.
 
 ## 2. Fast keyless owner recon
 

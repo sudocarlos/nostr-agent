@@ -116,6 +116,8 @@ nostrctl_recipes() (
   same "a slow callback is killed at the adapter's limit" "$(ctl watch --once --backfill --kinds dms --relay "$A" --state-file "$PWD/slow.json" --on-event "python3 $(dirname "$CTL")/on_event_conversation.py --harness cmd --timeout 1 -- sleep 5" 2>&1 | grep -c 'timed out after 1s')" 1
   same "watch receives the operator's DM" "$(ctl watch --once --backfill --kinds dms --relay "$A" 2>/dev/null | jq -r .content)" ping
   same "watch skips a DM it has seen" "$(ctl watch --once --kinds dms --relay "$A" 2>/dev/null)" ""
+  for i in 1 2 3 4 5 6 7 8 9 10 11 12; do NOSTR_SECRET_KEY=$OPKEY nak event -k 1 -c "note $i" -p "$AGENT" "$A" < /dev/null >/dev/null 2>&1; done
+  same "a poll without a rate limit gets every waiting mention" "$(ctl watch --once --backfill --rate-limit 0 --kinds notes --relay "$A" 2>/dev/null | grep -c '^{')" 12
   check "reply" ctl reply --mode nip17 --to "$OP" --relay "$A" --message pong
   same "operator can read the reply" "$(req -k 1059 -p "$OP" "$A" | NOSTR_SECRET_KEY=$OPKEY nak gift unwrap 2>/dev/null | jq -r .content)" pong
   exit "$FAILED"

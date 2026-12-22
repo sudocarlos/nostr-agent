@@ -20,10 +20,14 @@
 5. **Hand the invoice to the operator** (QR/URI); never pay it autonomously.
 6. **Verify receipts** — kind-9735 events published by the LNURL service:
    ```sh
-   nak req -k 9735 -e <event-id> $NOSTR_RELAYS < /dev/null
-   nak req -k 9735 -a <a-tag-value> $NOSTR_RELAYS < /dev/null
+   nak req -k 9735 -e <event-id> <relay-1> <relay-2> < /dev/null
+   nak req -k 9735 -t a=<kind:pubkey:d> <relay-1> <relay-2> < /dev/null
    ```
-   Sum sats from the `amount` tag, else the BOLT11 in the description, else the zap request description.
+   Relays return forged receipts too, so count one only if both checks from NIP-57 Appendix F pass:
+   - Its `pubkey` equals the `nostrPubkey` from the recipient's LNURL response.
+   - The amount in its `bolt11` tag equals the `amount` tag of the zap request in its `description`, if that tag is present.
+
+   Sum the `bolt11` amounts. A receipt is the LNURL provider's word, not proof of payment.
 
 ## NIP-47 (NWC) requests
 

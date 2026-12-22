@@ -14,7 +14,7 @@ Why `nak` saves tokens and avoids bugs: every subcommand executes a complete Nos
 ## Relays
 
 - `nak` has no built-in default relay config (supported env vars: `NAK_CONNECT_TIMEOUT`, `NOSTR_SECRET_KEY`, `NOSTR_CLIENT_KEY`).
-- Export a small read set such as `NOSTR_RELAYS="wss://relay.primal.net wss://relay.snort.social"` or use `--outbox` / `nak fetch` for auto-discovery.
+- Pass a small read set, such as `wss://relay.primal.net wss://relay.snort.social`, or use `--outbox` / `nak fetch` for auto-discovery.
 - Keep publishing relay lists explicit, small, and healthy — one dead or auth-gated relay adds its full timeout to every command.
 
 ## Querying (`nak req`)
@@ -27,11 +27,11 @@ nak req --jq .content --jq-raw -k 0 -l 1 -a <hex|npub> wss://relay.primal.net < 
 nak req --auth -k 10002 -a <pubkey> wss://relay.example.com < /dev/null
 
 # Deep history, paginating until EOSE:
-nak req -k 1 -a <pubkey> -l 500 --paginate $NOSTR_RELAYS < /dev/null
+nak req -k 1 -a <pubkey> -l 500 --paginate <relay-1> <relay-2> < /dev/null
 
 # Only IDs, or only events missing from a local JSONL (NIP-77):
-nak req --ids-only -k 1 -a <pubkey> $NOSTR_RELAYS < /dev/null
-nak req --only-missing ./events.jsonl -k 1 $NOSTR_RELAYS < /dev/null
+nak req --ids-only -k 1 -a <pubkey> <relay-1> <relay-2> < /dev/null
+nak req --only-missing ./events.jsonl -k 1 <relay-1> <relay-2> < /dev/null
 
 # Auto-discover the author's write relays (NIP-65 outbox):
 nak req --outbox -k 0 -a <pubkey> < /dev/null
