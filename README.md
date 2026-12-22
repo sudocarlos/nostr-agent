@@ -52,6 +52,14 @@ Plugin-shipped skills are namespaced and load explicitly via `skill_view("nostr-
 
 `hermes skills tap add sudocarlos/nostr-agent` only registers this repo as a search source for `hermes skills search`; it does not install any skills.
 
+## Optional add-ons
+
+[nostrbook-mcp](https://gitlab.com/soapbox-pub/nostrbook/-/blob/main/docs/mcp.md) gives MCP clients access to Nostr documentation and relay queries. It is optional, requires Node.js 24+, and is licensed under AGPL-3.0. It contacts nostrbook.dev, GitHub, and Nostr relays.
+
+```sh
+npx -y @nostrbook/mcp@latest
+```
+
 ## Verification
 
 ```bash
