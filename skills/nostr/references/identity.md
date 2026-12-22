@@ -43,6 +43,14 @@ For a remote signer, the operator does the pairing with `ngit account login -i -
 
 ## Watch for mentions and DMs
 
+DM clients look up the agent's inbox relays in its kind-10050 list, and may refuse to send without one. [Check for an existing list](dms.md#look-up-the-recipients-dm-inbox-relays) under the agent's pubkey first. If there is none, ask the operator to approve two or three relays, then publish the list:
+
+```sh
+nak event -k 10050 -t relay=<relay-1> -t relay=<relay-2> <relay-1> <relay-2> wss://relay.primal.net wss://relay.snort.social < /dev/null
+```
+
+`watch` looks for the list on its `--relay` addresses, or on the last two relays above, which are its defaults.
+
 Ask the operator for their `npub`, and for any other pubkeys allowed to reach the agent (20 at most):
 
 ```sh

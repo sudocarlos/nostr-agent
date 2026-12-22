@@ -731,7 +731,10 @@ def resolve_dm_relays(pubkey_hex, fallback_relays, timeout=20):
             latest = max(events, key=lambda e: e.get("created_at", 0))
             for tag in latest.get("tags", []):
                 if isinstance(tag, list) and len(tag) >= 2 and tag[0] == "relay":
-                    url = _normalize_relay_url(tag[1])
+                    try:
+                        url = _normalize_relay_url(str(tag[1]))
+                    except ValueError:
+                        continue
                     if url.startswith(("ws://", "wss://")) and url not in relays:
                         relays.append(url)
     return relays or list(fallback_relays)
@@ -811,7 +814,8 @@ def _build_notes_nak_args(senders, agent_hex, all_notes, since_ts, relays, strea
 
 
 def _build_dms_nak_args(agent_hex, since_ts, relays, stream):
-    cmd = ["req"]
+    # Inbox relays may serve DMs only to their recipient (NIP-17), so run this with the signing env
+    cmd = ["req", "--auth"]
     if stream:
         cmd.append("--stream")
     cmd += ["-k", "1059", "-p", agent_hex, "-s", str(int(since_ts))]
@@ -895,7 +899,7 @@ def cmd_watch(args):
     # Cold-start: seed existing DM wraps without triggering callbacks unless --backfill
     if first_run and not args.backfill and "dms" in kinds:
         seed_args = _build_dms_nak_args(agent_hex, now_ts - DM_LOOKBACK_SECONDS, dm_relays, stream=False)
-        res = run_nak(seed_args, timeout=30, exit_on_timeout=False)
+        res = run_nak(seed_args, timeout=30, env=sign_env, exit_on_timeout=False)
         for ev in parse_jsonl_events(res.stdout):
             seen[ev["id"]] = now_ts
         save_seen_ids(seen_path, seen)
@@ -933,6 +937,7 @@ def cmd_watch(args):
                     stderr=subprocess.PIPE if DEBUG else subprocess.DEVNULL,
                     text=True,
                     bufsize=1,
+                    env=sign_env,
                 )
             except OSError as e:
                 print(f"[nostrctl: watch {source_type} failed to spawn nak: {e}]", file=sys.stderr)

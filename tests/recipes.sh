@@ -104,8 +104,8 @@ nak_recipes() (
 
 # The operator sends the agent a DM, the agent sees it and replies
 nostrctl_recipes() (
-  setup ctl "$((BASE_PORT + 3))"
-  A=ws://127.0.0.1:$((BASE_PORT + 3))
+  setup ctl "$((BASE_PORT + 3))" "$((BASE_PORT + 6)) --auth"
+  A=ws://127.0.0.1:$((BASE_PORT + 3)) INBOX=ws://127.0.0.1:$((BASE_PORT + 6))
   newkey op.key; IFS= read -r OPKEY < op.key; OP=$(pubkey op.key)
   ctl() { python3 -B "$CTL" "$@" < /dev/null; }
   check "identity init" ctl identity init --generate --operator "$OP"
@@ -128,6 +128,17 @@ nostrctl_recipes() (
   NOTE=$(req -k 1 -a "$OP" -l 1 "$A" | jq -r .id)
   python3 -B "$CTL" reply --mode note --to "$OP" --reply-to "$NOTE" --root "$AGENT" --relay "$A" --message - < reply.txt >/dev/null 2>&1
   same "a public reply starting with @ is sent as text, with its tags" "$(req -k 1 -a "$AGENT" "$A" | jq -c '[.content, .tags]')" "[\"@$PWD/secret.txt\",[[\"e\",\"$AGENT\",\"\",\"root\"],[\"e\",\"$NOTE\",\"\",\"reply\"],[\"p\",\"$OP\"]]]"
+  # The agent's inbox relay asks for a login, and the operator's own list has a broken address
+  IFS= read -r AGENTKEY < "$XDG_CONFIG_HOME/nostr-agent/agent.nsec"
+  NOSTR_SECRET_KEY=$AGENTKEY nak event -k 10050 -t relay="$INBOX" "$A" < /dev/null >/dev/null 2>&1
+  NOSTR_SECRET_KEY=$OPKEY nak event -k 10050 -t "relay=ws://[abc" "$A" < /dev/null >/dev/null 2>&1
+  NOSTR_SECRET_KEY=$OPKEY ctl reply --mode nip17 --to "$AGENT" --relay "$INBOX" --message locked >/dev/null 2>&1
+  same "the inbox relay refuses strangers" "$(req -k 1059 -p "$AGENT" "$INBOX")" ""
+  same "a poll logs in to the inbox relay" "$(ctl watch --once --backfill --kinds dms --relay "$A" --state-file "$PWD/once.json" 2>/dev/null | jq -r .content)" locked
+  python3 -B "$CTL" watch --backfill --kinds dms --relay "$A" --state-file "$PWD/live.json" < /dev/null > live.out 2>/dev/null & WATCH=$!
+  for _ in 1 2 3 4 5 6 7 8 9 10; do [ -s live.out ] && break; sleep 1; done
+  kill "$WATCH"; wait "$WATCH" 2>/dev/null
+  same "a live watch logs in to the inbox relay" "$(jq -r .content live.out)" locked
   exit "$FAILED"
 )
 

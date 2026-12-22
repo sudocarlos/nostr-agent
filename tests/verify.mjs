@@ -432,6 +432,11 @@ with patch.object(nostrctl, "run_nak", return_value=subprocess.CompletedProcess(
     for key, want in (("c" * 64, "b" * 64), ("bunker://abc", "a" * 64)):
         assert nostrctl._resolve_agent_pubkey({"pubkey": "a" * 64}, {"NOSTR_SECRET_KEY": key}) == want
 
+# one broken address in a relay list must not stop watch or reply
+inbox = json.dumps({"id": "1" * 64, "kind": 10050, "tags": [["relay", "wss://[abc"], ["relay", "wss://ok.example/"]]})
+with patch.object(nostrctl, "run_nak", return_value=subprocess.CompletedProcess([], 0, inbox, "")):
+    assert nostrctl.resolve_dm_relays("a" * 64, ["wss://fallback.example"]) == ["wss://ok.example"]
+
 # a bech32 id would publish a broken e tag
 with contextlib.redirect_stderr(io.StringIO()) as err:
     try:
