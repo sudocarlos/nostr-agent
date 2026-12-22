@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.7.1] - 2026-12-22
+
 ### Fixed
 - A DM reply no longer needs a read-back, which a relay that serves DMs to their recipient only cannot pass.
 - The DM privacy rules agree: the agent may show DM text to the operator in chat.
