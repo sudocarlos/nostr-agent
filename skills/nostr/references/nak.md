@@ -83,14 +83,7 @@ echo 'hello #nostr' | nak publish --confirm
 
 ## Encryption & gift wrapping (NIP-44 / NIP-59)
 
-```sh
-nak encrypt -p <recipient-pubkey> 'plaintext'
-nak decrypt -p <sender-pubkey> <base64-ciphertext>
-nak gift wrap -p <recipient-pubkey> < rumor.json
-nak gift unwrap < wrap.json
-```
-
-See `references/nip44-59-encryption.md` for layer-by-layer unwrap rules and encrypt-to-self patterns.
+See [NIP-44 encryption and NIP-59 gift wrapping](nip44-59-encryption.md) for commands, peer selection and private drafts.
 
 ## Useful utilities
 

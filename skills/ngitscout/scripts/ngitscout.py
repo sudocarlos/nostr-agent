@@ -4,7 +4,7 @@
 Open-source-first lookup for coding agents:
 
   ngitscout search "<terms>"      Nostr NIP-34 (first) + GitHub + GitLab repos
-  ngitscout nostr  "<terms>"      Nostr NIP-34 repos only (local corpus, offline)
+  ngitscout nostr  "<terms>"      Nostr NIP-34 repos only (cached after first use)
   ngitscout fresh  "<terms>"      re-crawl Nostr git relays via nak, then search
   ngitscout peek   owner/repo <path> [path ...]   read GitHub files via REST/raw API
   ngitscout tree   owner/repo     list a GitHub repo's file tree via the REST API
@@ -19,17 +19,21 @@ Design rules:
 import argparse
 import datetime
 import glob
+import hashlib
+import http.client
 import json
 import math
 import os
 import ssl
 import subprocess
 import sys
+import tempfile
 import time
 import traceback
 import urllib.error
 import urllib.parse
 import urllib.request
+from pathlib import Path
 
 import _nak_bootstrap as nak_bootstrap
 
@@ -42,7 +46,14 @@ SSL_CONTEXT = ssl.create_default_context()
 DEBUG = False
 
 SKILL_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-CORPUS_GLOBS = [os.path.join(SKILL_DIR, "data", "*.jsonl")]
+BASELINE_URL = (
+    "https://raw.githubusercontent.com/sudocarlos/nostr-agent/"
+    "c4cafa38d8cf057859406a217f94ed18965e689d/skills/ngitscout/data"
+)
+BASELINE_SHA256 = {
+    "fresh.jsonl": "f4dc709b8c280d6a3b22209060a9d2319c2797d0e911926a78ae08bc9e48704c",
+    "repos.jsonl": "12584d19786bd0b7827f3a38c78718c6287d9647ba7d3cd210464329a01c3fb9",
+}
 RELAYS_FILE = os.path.join(SKILL_DIR, "references", "ngit-crawl-relays.txt")
 
 
@@ -225,11 +236,32 @@ def _row_from_event(ev):
     )
 
 
+def _corpus_paths():
+    fresh = _fresh_cache_path()
+    baseline = Path(fresh).parent / "baseline"
+    for name, digest in BASELINE_SHA256.items():
+        path = baseline / name
+        try:
+            if not path.is_file() or hashlib.sha256(path.read_bytes()).hexdigest() != digest:
+                data = http_get(f"{BASELINE_URL}/{name}")
+                if hashlib.sha256(data).hexdigest() != digest:
+                    raise ValueError("SHA-256 mismatch")
+                baseline.mkdir(parents=True, exist_ok=True)
+                with tempfile.TemporaryDirectory(dir=baseline) as tmp:
+                    staged = Path(tmp) / name
+                    staged.write_bytes(data)
+                    staged.replace(path)
+            yield glob.escape(str(path))
+        except (OSError, ValueError, http.client.HTTPException) as exc:
+            print(f"[nostr: skipping baseline {name} ({exc}), searching available cache; if it is not writable, set XDG_CACHE_HOME to a writable directory]", file=sys.stderr)
+    yield glob.escape(fresh)
+
+
 def load_nostr_corpus(globs=None):
     """Dedupe (pubkey, name) across corpus files, newest announcement wins."""
     seen = {}
     loaded = 0
-    patterns = list(globs) if globs is not None else list(CORPUS_GLOBS) + [_fresh_cache_path()]
+    patterns = globs if globs is not None else _corpus_paths()
     for pat in patterns:
         for path in sorted(glob.glob(pat)):
             try:
@@ -298,7 +330,7 @@ def crawl_fresh(limit=500, per_relay_timeout=90):
     seen = {}
     # Load existing fresh cache rows so we rewrite a clean, deduped file
     if os.path.isfile(fresh_cache):
-        existing, _ = load_nostr_corpus(globs=[fresh_cache])
+        existing, _ = load_nostr_corpus(globs=[glob.escape(fresh_cache)])
         for row in existing:
             seen[(row["pubkey"], row["name"].lower())] = row
 
@@ -674,7 +706,7 @@ ROOT_EXAMPLES = """Examples:
 Environment:
   NGITSCOUT_NAK      Explicit path to nak binary (overrides PATH)
   GITSCOUT_NAK       Legacy fallback env var for nak binary path
-  XDG_CACHE_HOME     Base cache dir for fresh.jsonl and nak binary (default: $HOME/.cache)
+  XDG_CACHE_HOME     Base cache dir for baseline, fresh.jsonl and nak (default: $HOME/.cache)
 """
 
 SEARCH_EXAMPLES = """Examples:
@@ -747,7 +779,8 @@ def main(argv=None):
 
     p = sub.add_parser(
         "nostr",
-        help="search bundled Nostr NIP-34 repo corpus (offline)",
+        help="search NIP-34 repos (download once, then use cache)",
+        description="Download the pinned baseline on first use. If offline, search available cached rows.",
         epilog=NOSTR_EXAMPLES,
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )

@@ -18,27 +18,61 @@ from NIP-34 (github.com/nostr-protocol/nips, `34.md`).
 - **Status (1630-1633):** `e` = root issue/patch/PR id with `root` marker
   (plus `reply` marker pointing at an accepted revision root); a `1631`
   carries `q` per merged patch id and `merge-commit` / `applied-as-commits`
-  ids. Also attach `p` = the acting pubkey and the repo `a` tag
-  (`30617:<owner>:<repo>`) to every status event — board queries and
-  reconciliation filters on them, and plain relays accept them fine.
+  ids. Tag the repo owner and root author with `p` and include the repo `a` tag
+  (`30617:<owner>:<repo>`) so board queries can find the event.
 - **Routing:** issues (like patches) SHOULD go to the relays named in the repo
   announcement's `relays` tag; include the repo `a` tag.
 
-## CLI shortcuts (`nostrctl.py git`)
-Prefer `nostrctl.py git` over hand-rolled `nak` pipelines for creating, inspecting, and triaging issues:
-```bash
-# Open a kind-1621 issue with multi-relay readback
-python3 ../nostr/scripts/nostrctl.py git issue \
-  --repo 30617:<owner-hex>:<repo> \
-  --subject "Bug: empty feed crashes parser" \
-  --body-file issue.md \
-  -t bug
+## Inspect, create and change status
 
-# Inspect one issue/PR/patch by full 64-char ID or 8+ char prefix (includes status history & NIP-22 comments)
-python3 ../nostr/scripts/nostrctl.py git show <id-or-8char-prefix> --repo 30617:<owner-hex>:<repo>
+From a checkout with `nip34.json`, run `nak git issue` for open issues, `nak git issue --all` for all states, or `nak git issue "$ROOT"` for one thread. An unambiguous prefix works for inspection. To query raw events by address, use `nak req -k 1621 -t a="$REPO" "$RELAY"` on each announced relay.
 
-# Reconcile open issues mechanically
-python3 ../nostr/scripts/nostrctl.py git list 30617:<owner-hex>:<repo> --type issues --state open
+For noninteractive writes, load the approved signer into `NOSTR_SECRET_KEY` as described in [key custody](../../nostr/references/nak.md#key-custody--version). Set `REPO` to `30617:<owner-hex>:<repo-id>` and `OWNER` to its hex pubkey. Choose **one** preview below and save it outside the checkout. With no relay arguments, `nak event` signs locally. Review the signer, tags, body and ID before publishing.
+
+```sh
+nak event -k 1621 -t a="$REPO" -p "$OWNER" -t subject="Bug in empty feeds" -t t=bug -c @issue.md < /dev/null > issue.json
+```
+
+`nak` splits `-t` values at `;`, so leave it out of subjects.
+
+For status, set `ROOT` to the full original issue, PR or patch ID and `AUTHOR` to its author's hex pubkey. Use `1632` to close, `1630` to reopen, `1633` for draft or `1631` to mark resolved or applied.
+
+```sh
+nak event -k 1632 -t e="$ROOT;;root" -p "$OWNER" -p "$AUTHOR" -t a="$REPO" -c "Superseded" < /dev/null > status.json
+```
+
+## Publish and verify a saved event
+
+Set `FILE` to a file containing just the reviewed signed event, `ID` to its full `id`, and `CTL` to the path to `skills/nostr/scripts/nostrctl.py`. Substitute the complete, reviewed relay set from the kind-30617 announcement for the two relay variables. Stop if verification fails.
+
+```sh
+nak verify < "$FILE" && nak event "$RELAY1" "$RELAY2" < "$FILE"
+```
+
+After any publication attempt, check every relay, even if the write reported an error. Retry only confirmed missing writes with the same signed file.
+
+```sh
+python3 "$CTL" readback "$ID" --relays "$RELAY1" "$RELAY2"
+```
+
+**Authentication-required relays.** `nostrctl readback` can report `MISSING` when the relay refuses anonymous reads. NIP-42 authentication identifies the signer to the relay. Only use it with an approved identity and destination. If the write was refused for lack of authentication, retry that relay alone.
+
+```sh
+nak verify < "$FILE" && nak event --auth "$RELAY" < "$FILE"
+```
+
+For authenticated readback, require the exact event ID in the response.
+
+```sh
+nak req --auth -i "$ID" "$RELAY"
+```
+
+For any `nak req` query, check stderr even on exit zero. Treat refusals and timeouts as inconclusive. Retry with `--auth` when authorized or report the unresolved check.
+
+**Check author closures directly.** In local tests, `nak git issue` v0.23.0 showed the repo owner's closure but still showed an issue as open after its non-maintainer author closed it. If status matters, query each relay and apply the [NIP-34 status rule](https://github.com/nostr-protocol/nips/blob/master/34.md#status) below.
+
+```sh
+nak req -k 1630 -k 1631 -k 1632 -k 1633 -t e="$ROOT" "$RELAY"
 ```
 
 ## Rules
@@ -47,11 +81,6 @@ python3 ../nostr/scripts/nostrctl.py git list 30617:<owner-hex>:<repo> --type is
   open a task = publish a `1621` with subject + labels; close it = publish a
   `1631` (resolved) or `1632` (closed) against the root id. Don't expect to
   mutate the root event.
-- Verify after publishing by re-querying the kind on the repo's relays
-  (`nak req -k 1621 -k 1631 -a ...`; for one issue's status rows,
-  `nak req -k 1631 -t e=<root-id> --limit N`); publish-tool success output is
-  not proof — same readback discipline as the verify-a-publish pitfall in
-  SKILL.md.
 - Issues are NON-replaceable: there is no edit. A wrong claim inside a task
   body stays wrong on the board — carry the correction in the resolution
   `1631`'s content, not by republishing the issue.
@@ -84,15 +113,14 @@ python3 ../nostr/scripts/nostrctl.py git list 30617:<owner-hex>:<repo> --type is
   the `1631`, not the session.
 - Read back BOTH layers after publishing (count tasks per epic label against
   the manifest) before declaring the board live.
-- Reconcile the open set mechanically, not by eyeball: `nak req -k 1621 -t a=<repo-atag>`
-  filtered to the owner pubkey, minus the `e`-referenced ids in the owner's
-  `nak req -k 1631` closures, = still-open tasks. Query EVERY layer on the
-  SAME relay set you publish to — a closure that landed on only one relay
-  leaves the issue permanently "open" to any query run on the other one, and
-  a single-relay issue query misses issues only the other relay holds.
+- **Open-set query:** on every relay used for publication, fetch the issues with
+  the kind-1621 `a`-tag query and each issue's statuses with the kind-1630 to
+  1633 `e`-tag query (both above). An issue is open unless its newest authorized
+  status across those relays is 1631, 1632 or 1633. Include reopenings and
+  ignore unrelated signers.
 - Close a batch by generating the `1631` events from a script file (one
   `nak event -k 1631 -c <resolution> -t e="<issue>;;root" -t p=<owner> -t a=<repo-atag>`
-  per issue, all target relays named in the one nak invocation) rather than
+  per issue, saved for review before publishing) rather than
   hand-typing each call — deterministic, reviewable, and easy to re-run when
   a relay drops one event and the open-set query above still flags it.
 - Read back every status event on EACH relay it was addressed to, right after

@@ -25,7 +25,9 @@ Read-only commands work keyless. On first signing use, the agent asks the operat
 | `nostr-git` | Publishing repos, issues (kind 1621), status events (1630–1633), and PRs on NIP-34 GRASP / `ngit` forges, plus GRASP-01 server notes and NIP-34 browser UI guidance. |
 | `nostr-security` | XSS prevention, URL/CSS canonicalization, restrictive CSP, and mandatory `-a` author-filtering for trust-sensitive Nostr queries. |
 | `nostr-dms` | Protocol-level NIP-17 gift-wrapped DMs (kind 14 -> 13 -> 1059), kind-10050 DM relays, NIP-44 encryption, and NIP-05 identity rules. |
-| `ngitscout` | Nostr-first open-source scouting across NIP-34 (bundled 7,000+ row corpus + `fresh` relay crawl), GitHub, and GitLab (`scripts/ngitscout.py`). |
+| `ngitscout` | Nostr-first open-source scouting across NIP-34 (SHA-256-verified baseline downloaded from GitHub on first use + `fresh` relay crawl), GitHub, and GitLab (`scripts/ngitscout.py`). |
+
+Offline, `ngitscout nostr` searches available cached data under `$XDG_CACHE_HOME/ngitscout/` (default `$HOME/.cache/ngitscout/`). An empty cache yields no matches.
 
 ## Installation by Harness
 
@@ -49,6 +51,14 @@ hermes plugins install sudocarlos/nostr-agent --enable
 Plugin-shipped skills are namespaced and load explicitly via `skill_view("nostr-agent:<skill>")`.
 
 `hermes skills tap add sudocarlos/nostr-agent` only registers this repo as a search source for `hermes skills search`; it does not install any skills.
+
+## Optional add-ons
+
+[nostrbook-mcp](https://gitlab.com/soapbox-pub/nostrbook/-/blob/main/docs/mcp.md) gives MCP clients access to Nostr documentation and relay queries. It is optional, requires Node.js 24+, and is licensed under AGPL-3.0. It contacts nostrbook.dev, GitHub, and Nostr relays.
+
+```sh
+npx -y @nostrbook/mcp@latest
+```
 
 ## Verification
 
