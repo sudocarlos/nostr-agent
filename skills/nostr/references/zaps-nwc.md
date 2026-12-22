@@ -11,7 +11,7 @@
 1. **Find the recipient's LNURL** from their kind-0 profile: `lud16` (email-style) or `lud06` (bech32). HTTPS is required for both the LNURL and its callback. Resolve with `nak profile <pubkey>` or a raw kind-0 `nak req`.
 2. **Craft a kind-9734 zap request** — signed but **not** published to relays; it is sent to the LNURL callback as a query parameter:
    ```sh
-   nak event -k 9734 -c '' -p <recipient> -e <note-id> -t amount=<msat> -t relays=wss://relay.primal.net
+   nak event -k 9734 -c '' -p <recipient> -e <note-id> -t amount=<msat> -t relays=wss://relay.primal.net < /dev/null
    ```
    (No relay args. NIP-57 requires a `relays` tag so the wallet knows where to publish the kind-9735 receipt; for addressable targets of kinds 30000–39999, include an `a` tag instead of `e`; always include a `p` tag naming the recipient.)
 3. **Fetch the invoice:**

@@ -2,6 +2,8 @@
 
 Rehearse publishing on loopback before you touch real relays. Use a throwaway key, never the saved identity.
 
+**Put all the commands in one script.** Many harnesses start a fresh shell for each command. Then the settings below are lost, and `nak` and `ngit` go back to real keys and relays.
+
 ## Start a relay
 
 ```sh
@@ -39,7 +41,7 @@ A=ws://127.0.0.1:10547
 B=ws://127.0.0.1:10548
 export NGITTEST=TRUE NGIT_SECRET_STORAGE=file NGIT_GRASP_DEFAULT_SET="$A;$B"
 export NGIT_RELAY_DEFAULT_SET="$A" NGIT_RELAY_BLASTER_SET="$A" NGIT_RELAY_SIGNER_FALLBACK_SET="$A" NGIT_RELAY_ANNOUNCEMENT_INDEXER_SET="$A"
-ngit account login --nsec-file test.key --profile nostr-agent --no-activate --offline
+ngit account login --nsec-file test.key --profile rehearsal --no-activate --offline
 ```
 
-Pass `--grasp-server "$A" --grasp-server "$B"` to `ngit init`. The clone URLs are `http://127.0.0.1:<port>/<npub>/<repo>.git`.
+The profile name must differ from the real `nostr-agent` profile, so that a lost setting stops the command instead of signing with the real key. Use `ngit --signer rehearsal` and `git -c nostr.signer=rehearsal`. Pass `--grasp-server "$A" --grasp-server "$B"` to `ngit init`. The clone URLs are `http://127.0.0.1:<port>/<npub>/<repo>.git`.

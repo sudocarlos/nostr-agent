@@ -61,7 +61,7 @@ nak_recipes() (
 
   same "npub and hex convert both ways" "$(nak decode "$(nak encode npub "$PK" < /dev/null)" < /dev/null)" "$PK"
 
-  nak event -k 10002 -t r=wss://old.example -t x=keep < /dev/null > first.json 2>/dev/null
+  nak event -k 10002 -t r=wss://old.example/ -t x=keep < /dev/null > first.json 2>/dev/null
   ID=$(jq -r .id first.json)
   check "publish to one relay" nak event "$A" < first.json
   check "read-back finds the event" has "$ID" "$A"
@@ -71,9 +71,10 @@ nak_recipes() (
   nak event "$B" < first.json >/dev/null 2>&1
   check "republish keeps the event id" has "$ID" "$B"
 
+  same "nak event publishes nothing from an empty pipe" "$(: | nak event -c x "$A" 2>/dev/null)" ""
   sleep 1 # created_at has one-second resolution
   req -k 10002 -a "$PK" "$A" "$B" | jq -sc 'max_by(.created_at)' > current.json
-  jq -c '.tags |= (map(select(.[1] != "wss://old.example")) + [["r", "wss://new.example", "write"]]) | del(.id, .sig, .pubkey, .created_at)' current.json > draft.json
+  jq -c '.tags |= (map(select((.[1] | rtrimstr("/")) != "wss://old.example")) + [["r", "wss://new.example", "write"]]) | del(.id, .sig, .pubkey, .created_at)' current.json > draft.json
   nak event < draft.json > signed.json 2>/dev/null
   check "edited event verifies" nak verify < signed.json
   nak event "$A" < signed.json >/dev/null 2>&1
@@ -90,6 +91,8 @@ nak_recipes() (
   check "relay probe" nak relay --nip66=open,read,nip11 "$A" < /dev/null
   refuse "relay info fails for a dead relay" nak relay ws://127.0.0.1:9 < /dev/null
   refuse "auth relay rejects a plain publish" nak event "$AUTH" < first.json
+  same "probe shows a refused read only by a missing rtt-read" "$(nak relay --nip66=open,read "$AUTH" < /dev/null 2>/dev/null | jq '[.tags[][0]] | index("rtt-read")')" null
+  same "probe shows rtt-read for a readable relay" "$(nak relay --nip66=open,read "$A" < /dev/null 2>/dev/null | jq '[.tags[][0]] | index("rtt-read") != null')" true
   check "auth relay accepts --auth" nak event --auth "$AUTH" < first.json
 
   head -c 5000 /dev/urandom > blob
@@ -124,7 +127,7 @@ ngit_recipes() (
   git config --global user.name test; git config --global user.email test@example.invalid; git config --global init.defaultBranch main
   newkey owner.key; newkey contrib.key
   OWNER=$(pubkey owner.key); NPUB=$(nak encode npub "$OWNER" < /dev/null)
-  own() { ngit --signer nostr-agent "$@" < /dev/null; }
+  own() { ngit --signer rehearsal "$@" < /dev/null; }
   con() { ngit --signer contrib "$@" < /dev/null; }
   push() { git -c nostr.signer="$1" push "${@:2}" < /dev/null; }
   commit() { echo "$1" >> file; git add file; git commit -qm "$1"; }
@@ -133,14 +136,14 @@ ngit_recipes() (
   # Counts events on both relays, so 2 means one event that reached both
   count() { { req "$@" "$A"; req "$@" "$B"; } | grep -c '^{'; }
 
-  check "import a key as a named profile" ngit account login --nsec-file owner.key --profile nostr-agent --no-activate --offline
+  check "import a key as a named profile" ngit account login --nsec-file owner.key --profile rehearsal --no-activate --offline
   same "the profile is not the default login" "$(ngit account whoami --json --offline < /dev/null 2>/dev/null | jq -c '[.accounts[].active]')" '[false]'
   ngit account login --nsec-file contrib.key --profile contrib --no-activate --offline >/dev/null 2>&1
 
   mkdir repo && cd repo && git init -q && commit "first"
   check "ngit init on two servers" own init --name demo --description test --grasp-server "$A" --grasp-server "$B"
   commit "second"
-  check "git push" push nostr-agent -u origin main
+  check "git push" push rehearsal -u origin main
   check "both servers have the pushed commit" servers_match
 
   ISSUE=$(con issue create --subject bug --body details --json 2>/dev/null | hexid)
@@ -149,7 +152,7 @@ ngit_recipes() (
   check "issue close" own issue close "$ISSUE"
   check "issue reopen" own issue reopen "$ISSUE"
   commit "Fixes #$(echo "$ISSUE" | cut -c1-8)"
-  push nostr-agent origin main >/dev/null 2>&1
+  push rehearsal origin main >/dev/null 2>&1
   same "a pushed 'Fixes #id' resolves the issue" "$(count -k 1631 -t e="$ISSUE")" 2
 
   git clone -q "$(git remote get-url origin)" ../clone 2>/dev/null; cd ../clone || exit 1
@@ -166,13 +169,13 @@ ngit_recipes() (
   own pr checkout "$PR" >/dev/null 2>&1; git switch -q main
   check "PR merge" own pr merge "$PR"
   same "merge publishes nothing before the push" "$(count -k 1631 -t e="$PR")" 0
-  push nostr-agent origin main >/dev/null 2>&1
+  push rehearsal origin main >/dev/null 2>&1
   same "pushing the merge publishes its status" "$(count -k 1631 -t e="$PR")" 2
   check "both servers have the merge" servers_match
 
   kill "${pids[1]}"; wait "${pids[1]}" 2>/dev/null
   commit "one server down"
-  check "git push exits 0 with a server down" push nostr-agent origin main
+  check "git push exits 0 with a server down" push rehearsal origin main
   refuse "the per-server check notices" servers_match
   exit "$FAILED"
 )

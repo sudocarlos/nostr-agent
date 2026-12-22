@@ -20,7 +20,7 @@ Reuse the saved identity in later sessions. Never rotate it silently, and never 
 
 ## Sign with the saved key
 
-`nostrctl.py` reads the saved key itself. For `nak`, load the file without exposing the key in arguments or output:
+`nostrctl.py` reads the saved key itself. For `nak`, load the file without exposing the key in arguments or output. Do this in the same command as the `nak` call: many harnesses start a fresh shell each time, and without the variable `nak` signs with the machine default key.
 
 ```sh
 IFS= read -r NOSTR_SECRET_KEY < /path/to/0600/agent.nsec

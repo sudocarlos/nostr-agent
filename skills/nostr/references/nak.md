@@ -5,11 +5,7 @@ Why `nak` saves tokens and avoids bugs: every subcommand executes a complete Nos
 ## Key custody & version
 
 - Check version with `nak --version`.
-- Pass signing keys via `NOSTR_SECRET_KEY` (environment) loaded from a `0600` file — never pass `nsec` on command-line arguments where shell history or logs capture it. To load a `0600` key file into `NOSTR_SECRET_KEY` for `nak event` without subshells or stdout exposure:
-  ```sh
-  IFS= read -r NOSTR_SECRET_KEY < /path/to/0600/agent.nsec
-  export NOSTR_SECRET_KEY
-  ```
+- Pass signing keys via `NOSTR_SECRET_KEY` (environment) loaded from a `0600` file — never pass `nsec` on command-line arguments where shell history or logs capture it. See [how to load the saved key](identity.md#sign-with-the-saved-key).
 - Avoid `nak key default` in shared logs (it prints the raw secret key).
 - **With no key set, `nak` signs with a persistent default key for the machine instead of failing.** Check the `pubkey` of the signed event before publishing.
 - Local-only signing test: `nak event -c 'msg' -k 1` with **no** relay argument prints the signed event JSON without publishing.
@@ -58,10 +54,10 @@ nak req --outbox -k 0 -a <pubkey>
 
 ```sh
 # Craft, sign, and publish; print nevent:
-nak event -k 1 -c 'content' -t t=tag --nevent wss://relay.primal.net
+nak event -k 1 -c 'content' -t t=tag --nevent wss://relay.primal.net < /dev/null
 
 # Read large content from a file (keeps it out of argv):
-nak event -k 1 -c @./content.md wss://relay.primal.net
+nak event -k 1 -c @./content.md wss://relay.primal.net < /dev/null
 
 # Rebroadcast an already-signed event unchanged:
 nak event wss://relay-a.example wss://relay-b.example < signed.json
@@ -83,6 +79,7 @@ done
 
 ### Verified `nak event` gotchas
 
+- **`stdin` matters here too:** With an empty pipe on stdin, `nak event` publishes nothing and exits 0. An open pipe makes it wait. Add `< /dev/null` when you build the event from flags, but not when you pass an event on stdin.
 - **A later `-k <n>` overwrites the event kind:** Passing `-k 5 ... -k 30617` signs and publishes a kind-30617 event instead of a kind-5 deletion. For a tag literally named `k` (NIP-09 deletions), use `-t k=30617`. Always inspect the printed event's `kind` field.
 - **Publishing is public and effectively permanent:** NIP-09 kind-5 deletions (`nak event -k 5 -c 'reason' -e <id> -a <kind:pubkey:d> -t k=<kind> <relay>`) are advisory — `strfry` relays generally honor them, while other relays may retain or only mark the event deleted.
 
@@ -95,7 +92,7 @@ Use this for profiles (kind 0), follow lists (kind 3), relay lists (kind 10002) 
 nak req -k 10002 -a <npub> wss://relay-a.example wss://relay-b.example < /dev/null | jq -sc 'max_by(.created_at)' > current.json
 
 # Relay list: drop one relay and add another
-jq -c '.tags |= (map(select(.[1] != "wss://old.example")) + [["r", "wss://new.example", "write"]]) | del(.id, .sig, .pubkey, .created_at)' current.json > draft.json
+jq -c '.tags |= (map(select((.[1] | rtrimstr("/")) != "wss://old.example")) + [["r", "wss://new.example", "write"]]) | del(.id, .sig, .pubkey, .created_at)' current.json > draft.json
 
 # Profile: content is JSON inside a string
 jq -c '.content |= (fromjson | .name = "new name" | tojson) | del(.id, .sig, .pubkey, .created_at)' current.json > draft.json
@@ -132,7 +129,7 @@ See [NIP-44 encryption and NIP-59 gift wrapping](nip44-59-encryption.md) for com
 - `nak nip` / `nak nip <n>` — list NIPs or print one. **"Not found" does not mean that a NIP does not exist:** v0.23.0 omits unrecommended NIPs and prints the same message when offline.
 - `nak curl` — HTTP requests with NIP-98 auth header.
 - `nak sync <relayA> <relayB>` — NIP-77 negentropy sync between relays.
-- `nak relay <url>` — fetch NIP-11 relay info JSON (add `--nip66=open,read,nip11` for relay probes).
+- `nak relay <url>` — fetch NIP-11 relay info JSON (add `--nip66=open,read,nip11` to probe it; without an `rtt-read` tag in the output, the read failed).
 - `nak blossom upload -s <server> <file>` — upload/manage blobs on Blossom servers.
 - `nak serve` — local in-memory relay for tests (`--negentropy`, `--grasp`, `--blossom`).
 - NIP-46 remote signing: load the `bunker://` URI into `NOSTR_SECRET_KEY` from a `0600` file. `NOSTR_CLIENT_KEY` sets the client key.

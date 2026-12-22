@@ -20,6 +20,7 @@ Pipeline: kind-3 contacts -> NIP-65 (kind-10002) relay lists -> NIP-11 software 
    - `NO SOFTWARE FIELD` — valid NIP-11 JSON returned without `software`.
 5. **Reachability screen :**
    When building an operational seed list (not just a software census), run `nak relay --nip66=open,read,nip11 <url>` from the host that will consume the list:
+   - The probe exits 0 even when the read fails. `OK` means that the output has an `rtt-read` tag. If it is missing, run `nak req -k 1 -l 1 <url> < /dev/null` and read stderr for the reason.
    - Distinguish `OK` (EOSE received) from `RESTRICTED` (immediate `CLOSED`/`NOTICE` policy refusal) and `FAIL` (timeout/DNS/TLS).
    - Retry once before marking `FAIL` to filter transient 503s.
 6. **Report coverage explicitly:** State `authors_with_kind_10002 / total_contacts`. Contacts without NIP-65 lists are invisible to this method, and single-author tail relays are noise.

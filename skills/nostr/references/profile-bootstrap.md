@@ -71,6 +71,8 @@ Probe 2–3 of the owner's relays, one command each, to pick a small, healthy wr
 nak relay --nip66=open,read,nip11 <owner-relay-1>
 ```
 
+Skip a relay whose output has no `rtt-read` tag: the read failed, even though the command exits 0.
+
 Before signing anything, show the owner the exact payload to be published and get **explicit approval** (published Nostr events are public and permanent):
 - Final `kind:0` JSON (`name`, `display_name`, `about`, `bot`, optional `picture`)
 - Target `kind:10002` relay list (the healthy subset)
@@ -87,16 +89,16 @@ IFS= read -r NOSTR_SECRET_KEY < /path/to/0600/agent.nsec
 export NOSTR_SECRET_KEY
 
 # 1. Profile metadata (kind 0)
-nak event -k 0 -c @./profile.json <relay-1> <relay-2>
+nak event -k 0 -c @./profile.json <relay-1> <relay-2> < /dev/null
 
 # 2. NIP-65 relay list (kind 10002) — to change an existing list, edit it as nak.md describes
-nak event -k 10002 -t r=<relay-1> -t r=<relay-2> <relay-1> <relay-2>
+nak event -k 10002 -t r=<relay-1> -t r=<relay-2> <relay-1> <relay-2> < /dev/null
 
 # 3. Initial follow list (kind 3) — owner hex pubkey
-nak event -k 3 -p <owner-hex> <relay-1> <relay-2>
+nak event -k 3 -p <owner-hex> <relay-1> <relay-2> < /dev/null
 
 # 4. Optional intro note (kind 1)
-nak event -k 1 -p <owner-hex> -c 'Hello Nostr — reporting for duty for nostr:<owner-npub>' <relay-1> <relay-2>
+nak event -k 1 -p <owner-hex> -c 'Hello Nostr — reporting for duty for nostr:<owner-npub>' <relay-1> <relay-2> < /dev/null
 ```
 
 [Read every published event back](nak.md#read-back) from each target relay.
