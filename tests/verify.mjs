@@ -777,7 +777,6 @@ assert viewers["gitano"].endswith(f"/{fiatjaf_npub}/nostrlib")
 assert viewers["gitworkshop"] == f"https://gitworkshop.dev/{fiatjaf_npub}/nostrlib"
 assert viewers["viewsource"] == f"https://viewsource.win/{fiatjaf_npub}/nostrlib"
 
-maint_hex = "a" * 64
 repo_ev = {
     "id": "9" * 64,
     "kind": 30617,
@@ -785,18 +784,16 @@ repo_ev = {
     "created_at": 1700000000,
     "tags": [
         ["d", "nostrlib"],
-        ["name", "nostrlib"],
         ["r", "32c21eb6523d5381e35bc69838baff8d98c4553c", "euc"],
         ["relays", "wss://relay.ngit.dev", "wss://gitnostr.com"],
         ["clone", f"https://relay.ngit.dev/{fiatjaf_npub}/nostrlib.git", f"https://gitnostr.com/{fiatjaf_npub}/nostrlib.git"],
-        ["maintainers", maint_hex],
     ],
     "content": "",
 }
 meta = nostrctl.extract_repo_meta(repo_ev)
 assert meta["euc"] == "32c21eb6523d5381e35bc69838baff8d98c4553c"
 assert meta["relays"] == ["wss://relay.ngit.dev", "wss://gitnostr.com"]
-assert set(meta["maintainers"]) == {fiatjaf_hex, maint_hex}
+assert meta["clones"] == [f"https://{host}/{fiatjaf_npub}/nostrlib.git" for host in ("relay.ngit.dev", "gitnostr.com")]
 
 state_ev = {"kind": 30618, "tags": [["d", "nostrlib"], ["refs/heads/master", "111"], ["refs/tags/v1", "222"], ["refs/tags/v1^{}", "333"], ["HEAD", "ref: refs/heads/master"]]}
 parsed_refs = nostrctl.parse_git_ls_remote("111\\trefs/heads/master\\n222\\trefs/tags/v1\\n333\\trefs/tags/v1^{}\\n")

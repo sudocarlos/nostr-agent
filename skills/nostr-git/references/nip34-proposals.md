@@ -88,12 +88,12 @@ nak git pr
 nak git pr "$ROOT"
 ```
 
-Check the signed PR and any updates from the original author. Set `TIP` to the full `c` commit ID from the latest such update or the original PR. Review the clone URLs before fetching. Stop on any error.
+Check the signed PR and any updates from the original author. From the latest such update or the original PR, record the full event ID as `SOURCE_ID`, the full `c` commit ID as `TIP` and one reviewed HTTPS clone URL as `CLONE`. For GRASP, fetch that event's ref directly. `nak git pr pull` can pick up a new clone URL after review. Stop on any error.
 
 ```sh
 git switch "$TARGET" &&
-  nak git pr pull "$ROOT" &&
-  git rev-parse --verify "refs/nostr/pr/$ROOT^{commit}"
+  git -c http.followRedirects=false fetch --no-tags --no-recurse-submodules "$CLONE" "refs/nostr/$SOURCE_ID" &&
+  git rev-parse --verify 'FETCH_HEAD^{commit}'
 ```
 
 Require the printed SHA to equal `TIP`. Review `git diff "HEAD...$TIP"` and test that exact commit. Keep `TIP` fixed through the merge. In v0.23.0, `nak git pr merge "$ROOT"` can fetch a newer, unreviewed update and publishes kind 1631 before the push. For a reviewed merge, confirm authorization and merge the pinned SHA with Git.

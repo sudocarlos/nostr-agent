@@ -44,10 +44,17 @@ Supporting references (relative to this skill):
    git push -u origin "$TARGET"
    ```
 6. **Multi-GRASP read-back verification (mandatory):**
-   Set `REPO` to `30617:<owner-hex>:<repo-id>` and `CTL` to the path to `skills/nostr/scripts/nostrctl.py`. Pass one `--relay` per reviewed relay to avoid public defaults. The verifier contacts every announced HTTP clone. Check the target branch SHA on each reviewed clone against your pushed commit.
+   On **each** reviewed relay, fetch the latest signed state for the owner and repo identifier. Require a `refs/heads/$TARGET` tag with the exact pushed SHA. Stop if the event or tag is missing or stale. `git verify` can succeed when the signed state omits a branch.
+   ```bash
+   nak req -k 30618 -a "$OWNER" -d "$IDENTIFIER" -l 1 "$RELAY"
+   ```
+   Compare the target SHA on **each** reviewed GRASP clone with that same commit.
+   ```bash
+   git -c http.followRedirects=false ls-remote --exit-code "$CLONE" "refs/heads/$TARGET"
+   ```
+   For a cross-check of all signed refs, set `REPO` to `30617:<owner-hex>:<repo-id>` and `CTL` to the path to `skills/nostr/scripts/nostrctl.py`. Pass one `--relay` per reviewed relay to avoid public defaults. The verifier fetches the current announcement and contacts every HTTP clone it lists. Skip this extra check when destinations must be restricted.
    ```bash
    python3 "$CTL" git verify "$REPO" --relay "${RELAY1:?}" --relay "${RELAY2:?}"
-   git ls-remote --exit-code "$CLONE" "refs/heads/$TARGET"
    ```
    Future pushes are plain `git push origin <branch>`.
 

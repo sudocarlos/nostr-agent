@@ -1844,18 +1844,6 @@ def cmd_reply(args):
 # ---------- NIP-34 git verification ----------
 
 
-def _is_hex(value, min_len=8, max_len=64):
-    return (
-        isinstance(value, str)
-        and min_len <= len(value) <= max_len
-        and all(c in "0123456789abcdefABCDEF" for c in value)
-    )
-
-
-def _is_hex64(value):
-    return _is_hex(value, 64, 64)
-
-
 def parse_repo_atag(atag):
     raw = (atag or "").strip()
     parts = raw.split(":", 2)
@@ -1878,14 +1866,8 @@ def repo_viewer_urls(owner_hex, repo_id):
 
 def extract_repo_meta(event):
     tags = event.get("tags", []) if isinstance(event, dict) else []
-    owner_hex = (event.get("pubkey") or "").lower()
     relays = []
     clones = []
-    maintainers = set()
-    if _is_hex64(owner_hex):
-        maintainers.add(owner_hex)
-    name = ""
-    description = ""
     euc = ""
     for t in tags:
         if not isinstance(t, list) or len(t) < 2:
@@ -1901,26 +1883,9 @@ def extract_repo_meta(event):
             for c in t[1:]:
                 if isinstance(c, str) and c.strip() and c.strip() not in clones:
                     clones.append(c.strip())
-        elif k == "maintainers":
-            for m in t[1:]:
-                if isinstance(m, str) and _is_hex64(m.strip()):
-                    maintainers.add(m.strip().lower())
-        elif k == "name" and not name:
-            name = t[1]
-        elif k == "d" and not name:
-            name = t[1]
-        elif k == "description" and not description:
-            description = t[1]
         elif k == "r" and len(t) >= 3 and t[2] == "euc" and not euc:
             euc = t[1]
-    return {
-        "name": name,
-        "description": description,
-        "relays": relays,
-        "clones": clones,
-        "maintainers": sorted(maintainers),
-        "euc": euc,
-    }
+    return {"relays": relays, "clones": clones, "euc": euc}
 
 
 def parse_git_ls_remote(stdout):
