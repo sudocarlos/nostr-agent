@@ -4,7 +4,7 @@ Use NIP-44 for new encrypted payloads and NIP-59 for gift-wrapped events. Load t
 
 ## Encrypt and decrypt with NIP-44
 
-Pass the other party's pubkey (hex or npub) with `-p`. Encrypt to the recipient and decrypt incoming ciphertext with the sender's pubkey. These examples read one line from stdin. Send decrypted output only to a private consumer.
+Pass the other party's pubkey (hex or npub) with `-p`. Encrypt to the recipient and decrypt incoming ciphertext with the sender's pubkey. Send decrypted output only to a private consumer.
 
 ```sh
 nak encrypt -p "$RECIPIENT" < plaintext.txt > ciphertext.txt
