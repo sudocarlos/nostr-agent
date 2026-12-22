@@ -30,7 +30,7 @@ If there is no identity, ask the operator to choose, and ask for their `npub`. T
      jq -nR --arg file "$DIR/agent.nsec" '{mode: "generated", pubkey: input, secret_file: $file, operator: "<operator-hex>", allowlist: []}' > "$DIR/identity.json")
    ```
 
-2. **Use an operator's key:** run only the second command, with the full path of the operator's key file in both places and `mode: "operator-key"`. The file must be `0600`.
+2. **Use an operator's key:** run only the second command, with the full path of the operator's key file in both places and `mode: "operator-key"`. The file must be `0600`. The inbox check skips the agent's own messages, so it then needs at least one other sender in `allowlist`.
 3. **Use a remote signer:** ask for a `0600` file that holds only the `bunker://` address, and for the agent's `npub`.
 
    ```sh

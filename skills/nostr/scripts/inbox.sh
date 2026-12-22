@@ -190,6 +190,12 @@ signer_failed() {
   [ "$1" != 137 ] || reason="no answer in $timeout seconds"
   warn "remote signer failed on $2: ${reason:-unknown error}"
 }
+# A live signer can stay silent on one message, for example when its answer is too large for the relay
+signer_alive() {
+  echo junk > "$tmp/cipher"
+  limited nak decrypt -p "$me" < "$tmp/cipher" > /dev/null 2> "$tmp/err"
+  answered
+}
 
 jq -cs --slurpfile seen "$tmp/seen.json" 'unique_by(.id)[] | select(.kind == 1059 and ($seen[0][.id] | not))' "$tmp/wraps" > "$tmp/todo"
 while IFS= read -r line <&3; do
@@ -198,7 +204,12 @@ while IFS= read -r line <&3; do
   # `nak gift unwrap` would ask public relays about the agent and the sender
   open "$peer" "$tmp/wrap" > "$tmp/seal"; status=$?
   if [ "$status" != 0 ]; then
-    if ! answered; then signer_failed "$status" "$id"; [ "$status" = 137 ] && break; continue; fi
+    if ! answered; then
+      signer_failed "$status" "$id"
+      [ "$status" = 137 ] || continue
+      signer_alive || break
+      show "" unreadable "the remote signer gave no answer"; continue
+    fi
     show "" unreadable "cannot be decrypted"
     # A signer can also refuse a good wrap, so the agent decides about that one
     [ "$bunker" = 1 ] || ignore ""
@@ -215,7 +226,12 @@ while IFS= read -r line <&3; do
   if [ "$from" = "$me" ]; then ignore "$from"; continue; fi
   if [ "$trust" = stranger ]; then show "$from" stranger "not on the allowlist"; ignore "$from"; continue; fi
   open "$from" "$tmp/seal.json" > "$tmp/rumor"; status=$?
-  if [ "$status" != 0 ] && ! answered; then signer_failed "$status" "$id"; [ "$status" = 137 ] && break; continue; fi
+  if [ "$status" != 0 ] && ! answered; then
+    signer_failed "$status" "$id"
+    [ "$status" = 137 ] || continue
+    signer_alive || break
+    show "$from" "$trust" "the remote signer gave no answer"; continue
+  fi
   if [ "$status" != 0 ] || ! jq -es 'length == 1 and (.[0].content | type == "string")' "$tmp/rumor" > /dev/null 2>&1; then
     show "$from" "$trust" "cannot be decrypted; the sender may use a separate encryption key (NIP-4E)"; continue
   fi

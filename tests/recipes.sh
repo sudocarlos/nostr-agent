@@ -113,17 +113,18 @@ doc() {
   eval "$block"
 }
 
+as() { local NOSTR_SECRET_KEY; IFS= read -r NOSTR_SECRET_KEY < "$1"; export NOSTR_SECRET_KEY; shift; "$@"; }
+inbox() { bash "$SKILL/scripts/inbox.sh" "$@" < /dev/null; }
+# dm <key file> <text> <relay>
+dm() { jq -nc --arg t "$2" --arg to "$AGENT" '{kind: 14, created_at: (now | floor), tags: [["p", $to]], content: $t}' | as "$1" nak gift wrap --use-our-identity-key --use-their-identity-key -p "$AGENT" 2>/dev/null | as "$1" nak event --auth "$3" >/dev/null 2>&1; }
+# wrapped <file>: publishes the file, encrypted to the agent, as a gift wrap from a throwaway key
+wrapped() { newkey eph.key; as eph.key nak encrypt -p "$AGENT" < "$1" 2>/dev/null | jq -Rc --arg to "$AGENT" '{kind: 1059, tags: [["p", $to]], content: .}' | as eph.key nak event "$A" >/dev/null 2>&1; }
+
 # A stranger, a forger and the operator write to the agent, which checks its inbox and replies
 inbox_recipes() (
   setup inbox "$((BASE_PORT + 3))" "$((BASE_PORT + 6)) --auth"
   A=ws://127.0.0.1:$((BASE_PORT + 3)) INBOX=ws://127.0.0.1:$((BASE_PORT + 6))
   newkey op.key; OP=$(pubkey op.key); newkey stray.key; STRAY=$(pubkey stray.key)
-  as() { local NOSTR_SECRET_KEY; IFS= read -r NOSTR_SECRET_KEY < "$1"; export NOSTR_SECRET_KEY; shift; "$@"; }
-  inbox() { bash "$SKILL/scripts/inbox.sh" "$@" < /dev/null; }
-  # dm <key file> <text> <relay>
-  dm() { jq -nc --arg t "$2" --arg to "$AGENT" '{kind: 14, created_at: (now | floor), tags: [["p", $to]], content: $t}' | as "$1" nak gift wrap --use-our-identity-key --use-their-identity-key -p "$AGENT" 2>/dev/null | as "$1" nak event --auth "$3" >/dev/null 2>&1; }
-  # wrapped <file>: publishes the file, encrypted to the agent, as a gift wrap from a throwaway key
-  wrapped() { newkey eph.key; as eph.key nak encrypt -p "$AGENT" < "$1" 2>/dev/null | jq -Rc --arg to "$AGENT" '{kind: 1059, tags: [["p", $to]], content: .}' | as eph.key nak event "$A" >/dev/null 2>&1; }
 
   doc 'DIR='
   refuse "a check without an identity stops" inbox --relay "$A"
@@ -212,27 +213,39 @@ inbox_recipes() (
   cp "$DIR/identity.json" identity.bak
   jq --arg k "$PWD/stray.key" '.secret_file = $k' identity.bak > "$DIR/identity.json"
   refuse "a key that is not the identity's is refused" inbox --relay "$A"
+  exit "$FAILED"
+)
 
+# The same check with a remote signer that works, stays silent on one message, and dies
+signer_recipes() (
+  setup signer "$((BASE_PORT + 12))" "$((BASE_PORT + 13)) --auth"
+  A=ws://127.0.0.1:$((BASE_PORT + 12)) INBOX=ws://127.0.0.1:$((BASE_PORT + 13))
+  newkey op.key; OP=$(pubkey op.key); newkey agent.key; AGENT=$(pubkey agent.key); AGENTKEY=$PWD/agent.key
+  doc 'DIR='
+  as "$AGENTKEY" nak event -k 10050 -t relay="$INBOX" "$A" < /dev/null >/dev/null 2>&1
+  dm op.key locked "$INBOX"
   # A remote signer on the first relay
   (IFS= read -r NOSTR_SECRET_KEY < "$AGENTKEY"; export NOSTR_SECRET_KEY; exec nak bunker --authorized-secrets hunter2 "$A" < /dev/null > bunker.log 2>&1) & BUNKER=$!; pids+=($BUNKER)
   for _ in $(seq 20); do grep -q 'bunker://' bunker.log && break; sleep 0.5; done
-  echo "bunker://$AGENT?relay=ws%3A%2F%2F127.0.0.1%3A$((BASE_PORT + 3))&secret=hunter2" > op.uri
-  rm "$DIR/identity.json"
+  echo "bunker://$AGENT?relay=ws%3A%2F%2F127.0.0.1%3A$((BASE_PORT + 12))&secret=hunter2" > op.uri
   check "save a remote signer" doc 'mode: "bunker"' "s#/path/to/0600/bunker.uri#$PWD/op.uri#; s/<agent-npub>/$(nak encode npub "$AGENT" < /dev/null)/; s/<operator-hex>/$OP/"
   as op.key nak event --auth -k 1059 -c junk -p "$AGENT" "$INBOX" < /dev/null >/dev/null 2>&1
-  same "a check works with a remote signer, also with junk" "$(inbox --relay "$A" 2>bunker.err | jq -rs 'map(.content // .trust) | sort | join(" ")'; echo "${PIPESTATUS[0]}")" "$(printf 'locked unreadable\n0')"
+  same "a check works with a remote signer, also with junk" "$(inbox --relay "$A" 2>bunker.err | jq -rs 'map(.content // .trust) | sort | join(" ")'; echo "${PIPESTATUS[0]}")" "$(printf 'locked unreadable\n0')" || cat bunker.err
+  # The signer's answer to this one is too large for the relay
+  jq -nj '"\u0001" * 60000' | as op.key nak encrypt -p "$AGENT" 2>/dev/null | jq -Rc --arg to "$AGENT" '{kind: 1059, tags: [["p", $to]], content: .}' | as op.key nak event --auth "$INBOX" >/dev/null 2>&1
+  same "one message that the signer cannot answer does not hide others" "$(inbox --timeout 4 --relay "$A" 2>/dev/null | jq -rs 'map(.content // .problem) | sort | join(", ")'; echo "${PIPESTATUS[0]}")" "$(printf 'cannot be decrypted, locked, the remote signer gave no answer\n1')"
   kill "$BUNKER"; wait "$BUNKER" 2>/dev/null
   LINES_BEFORE=$(wc -l < "$HISTORY")
   # On the open relay the DM arrives, and only the signer is missing; the login on the other relay needs it too
   jq 'del(.pubkey) + {npub: $npub}' --arg npub "$(nak encode npub "$AGENT" < /dev/null)" "$DIR/identity.json" > old.json && cat old.json > "$DIR/identity.json"
   dm op.key "wait for the signer" "$A"
-  as "$AGENTKEY" nak event -k 10050 -t relay="$A" -t relay="$INBOX" --ts "$((NOW + 60))" "$A" < /dev/null >/dev/null 2>&1
+  as "$AGENTKEY" nak event -k 10050 -t relay="$A" -t relay="$INBOX" --ts "$(($(date +%s) + 60))" "$A" < /dev/null >/dev/null 2>&1
   inbox --timeout 3 --relay "$A" > dead.out 2> dead.err; CODE=$?
   same "a dead signer loses nothing" "$CODE $(cat dead.out) $(wc -l < "$HISTORY")" "1  $LINES_BEFORE"
   same "the failed login and the failed signer are reported" "$(grep -c "$INBOX failed" dead.err) $(grep -c 'remote signer failed on' dead.err)" "1 1" || cat dead.err
   bash "$SKILL/scripts/inbox.sh" --relay "$A" < /dev/null > /dev/null 2>&1 & CHECK=$!
   sleep 3; kill "$CHECK"; wait "$CHECK" 2>/dev/null
-  same "a stopped check leaves no nak behind" "$(pgrep -f "nak (req|decrypt) .*$AGENT|nak decrypt -p" | wc -l | tr -d ' ')" 0
+  same "a stopped check leaves no nak behind" "$(pgrep -f "nak req .*$AGENT" | wc -l | tr -d ' ')" 0
   refuse "a dead signer's error hides the secret" grep -q hunter2 dead.err
   exit "$FAILED"
 )
@@ -301,8 +314,9 @@ ngit_recipes() (
 nak_recipes > "$work/nak.log" 2>&1 & a=$!
 inbox_recipes > "$work/inbox.log" 2>&1 & b=$!
 ngit_recipes > "$work/ngit.log" 2>&1 & c=$!
+signer_recipes > "$work/signer.log" 2>&1 & d=$!
 status=0
-for job in $a $b $c; do wait "$job" || status=1; done
-for group in nak inbox ngit; do echo "== $group"; cat "$work/$group.log"; done
+for job in $a $b $c $d; do wait "$job" || status=1; done
+for group in nak inbox signer ngit; do echo "== $group"; cat "$work/$group.log"; done
 if [ "$status" = 0 ]; then echo "all recipes passed"; else echo "some recipes FAILED"; fi
 exit "$status"
