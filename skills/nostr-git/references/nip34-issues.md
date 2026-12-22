@@ -33,6 +33,8 @@ For noninteractive writes, load the approved signer into `NOSTR_SECRET_KEY` as d
 nak event -k 1621 -t a="$REPO" -p "$OWNER" -t subject="Bug in empty feeds" -t t=bug -c @issue.md < /dev/null > issue.json
 ```
 
+`nak` splits `-t` values at `;`, so leave it out of subjects.
+
 For status, set `ROOT` to the full original issue, PR or patch ID and `AUTHOR` to its author's hex pubkey. Use `1632` to close, `1630` to reopen, `1633` for draft or `1631` to mark resolved or applied.
 
 ```sh

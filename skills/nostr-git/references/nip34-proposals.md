@@ -39,6 +39,8 @@ nak event -k 1618 -t a="$REPO" -p "$OWNER" -t r="$EUC" -t subject="Handle empty 
   -c @pr.md < /dev/null > pr.json
 ```
 
+`nak` splits `-t` values at `;`, so leave it out of subjects and branch names.
+
 For an update, refresh `TIP` and `BASE`. Sign as the original PR author. Use the original kind-1618 event's full ID for `ROOT` and its hex pubkey for `AUTHOR`. Keep the content empty.
 
 ```sh
@@ -65,7 +67,7 @@ git format-patch -1 HEAD --stdout > 0001-fix.patch
 # 2. Fetch the target repo's kind-30617 to read its relays and euc commit
 nak req -k 30617 -a <owner-hex> -d <repo> wss://relay.ngit.dev wss://gitnostr.com
 
-# 3. Preview a patch with the approved NOSTR_SECRET_KEY signer
+# 3. Preview a patch with the approved NOSTR_SECRET_KEY signer (no `;` in the subject: nak splits -t values there)
 nak event -k 1617 \
   -t a="30617:<owner-hex>:<repo>" \
   -t p="<owner-hex>" \
