@@ -7,6 +7,7 @@
     "url": "https://github.com/sudocarlos"
   },
   "description": "Multi-harness Nostr knowledge pack: rules, protocol/git/security/DM skills, ngitscout, and nostrctl CLI.",
+  "logo": "assets/logo.svg",
   "suggestedPrompts": [
     "Scout Nostr NIP-34 and GitHub repos before we build this Nostr tool",
     "Audit this Nostr client UI for XSS, URL/CSS injection, and author-filter gaps",
