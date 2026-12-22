@@ -40,6 +40,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A first `nostrctl watch` stops when it cannot read the waiting DMs. It passed them on as new later.
 - `nostrctl watch --ack-on-success` keeps rate-limited messages unseen. It dropped them.
 - With `nostrctl watch --nsec-file`, the reply command names the same key file. Another identity could sign the reply.
+- `nostrctl watch` stops when it gets a remote signer other than the saved one. It read the saved identity's inbox.
 - Agent prompts show when each message was sent, and a retried DM is no longer in its own history.
 - `nostrctl reply --mode note` rejects event IDs that are not hex.
 

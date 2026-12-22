@@ -432,6 +432,24 @@ with patch.object(nostrctl, "run_nak", return_value=subprocess.CompletedProcess(
     for key, want in (("c" * 64, "b" * 64), ("bunker://abc", "a" * 64)):
         assert nostrctl._resolve_agent_pubkey({"pubkey": "a" * 64}, {"NOSTR_SECRET_KEY": key}) == want
 
+# another bunker would watch the saved identity's inbox
+with tempfile.TemporaryDirectory() as tmpdir:
+    saved_uri = os.path.join(tmpdir, "bunker.uri")
+    nostrctl._write_secret_file(saved_uri, "bunker://one")
+    for uri, stops in (("bunker://one", False), ("bunker://two", True)):
+        with patch.dict(os.environ, XDG_CONFIG_HOME=tmpdir, NOSTR_SECRET_KEY=uri):
+            nostrctl._write_secret_file(nostrctl._identity_meta_path(), json.dumps({
+                "pubkey": "a" * 64, "operator": fiatjaf_hex, "secret_file": saved_uri}))
+            # The saved signer gets as far as the relay lookup, which fails here
+            with patch.object(nostrctl, "run_nak", return_value=subprocess.CompletedProcess([], 3, "", "")), \\
+                 contextlib.redirect_stderr(io.StringIO()) as err:
+                try:
+                    nostrctl.main(["watch", "--once"])
+                    raise AssertionError("expected SystemExit")
+                except SystemExit:
+                    assert ("not the saved identity's" in err.getvalue()) is stops, err.getvalue()
+                    assert ("lookup failed" in err.getvalue()) is not stops, err.getvalue()
+
 # one broken address in a relay list must not stop watch or reply
 inbox = json.dumps({"id": "1" * 64, "kind": 10050, "tags": [["relay", "wss://[abc"], ["relay", "wss://ok.example/"]]})
 with patch.object(nostrctl, "run_nak", return_value=subprocess.CompletedProcess([], 0, inbox, "")):

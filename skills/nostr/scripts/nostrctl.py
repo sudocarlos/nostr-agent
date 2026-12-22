@@ -860,6 +860,15 @@ def cmd_watch(args):
         elif args.nsec_file or os.environ.get("NOSTR_SECRET_KEY"):
             sign_env = load_signing_env(args.nsec_file)
 
+    # A bunker's pubkey is only known from identity.json, so another bunker would watch the wrong inbox
+    key = (sign_env or {}).get("NOSTR_SECRET_KEY", "")
+    saved_file = (saved or {}).get("secret_file")
+    if key.startswith("bunker://") and saved_file and key != _read_first_line(saved_file, "saved identity secret"):
+        _err(
+            "this remote signer is not the saved identity's; give it its own XDG_CONFIG_HOME and run "
+            "`nostrctl identity init --bunker-file <0600-path> --npub <npub>` there",
+            code=2,
+        )
     agent_hex = _resolve_agent_pubkey(saved, sign_env)
     if "dms" in kinds and not agent_hex:
         _err("cannot determine agent pubkey for DM watching; run `nostrctl identity init`", code=2)
