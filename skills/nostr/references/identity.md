@@ -92,7 +92,7 @@ Check when the operator asks, or from a scheduled task. Run one check at a time:
 It prints the mentions and NIP-17 DMs that are not in the history yet, one JSON object per line, oldest first. It loads the saved key itself, checks who really sent each DM, and publishes nothing.
 
 - **It looks back 14 days.** Use `--days <n>` if the last check was longer ago, or older messages are missed.
-- **Exit 1 means that messages may be missing:** a relay or the remote signer failed, and stderr says which. What was printed is still good. Tell the user, and check again later. Exit 2 is a setup problem. A relay that drops the connection halfway goes unnoticed, so exit 0 is not proof that nothing is waiting; the next check finds it.
+- **Exit 1 means that messages may be missing:** a relay or the remote signer failed, and stderr says which. What was printed is still good. Tell the user, and check again later. Exit 2 is a setup problem. A relay that drops the connection halfway goes unnoticed, so exit 0 is not proof that nothing is waiting; the next check finds it. An answer that takes 7 seconds or more is reported as too slow even when it was complete, for example while the operator approves a login on their signer.
 - It gives each relay or remote signer request 60 seconds. If the operator approves each request on their signer, use a longer `--timeout <seconds>`.
 - Add `--relay <url>` for other relays than the two defaults. It is also where the kind-10050 list is looked up.
 

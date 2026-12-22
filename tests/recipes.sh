@@ -182,17 +182,20 @@ inbox_recipes() (
 
   same "a dead relay does not hide the others" "$(dm op.key "still here" "$A"; inbox --relay "$A" --relay ws://127.0.0.1:1 2>/dev/null | jq -r .content; echo "${PIPESTATUS[0]}")" "$(printf 'still here\n1')"
   # fake <port offset> <events file> <mode>
-  fake() { node "$TESTS/fake-relay.mjs" "$((BASE_PORT + $1))" "$2" "$3" < /dev/null & pids+=($!); curl -s -o /dev/null --retry 20 --retry-delay 1 --retry-connrefused "http://127.0.0.1:$((BASE_PORT + $1))/"; }
+  fake() { node "$TESTS/fake-relay.mjs" "$((BASE_PORT + $1))" "$2" "$3" < /dev/null & pids+=($!); }
   req -k 1059 -p "$AGENT" "$A" | jq -c . > wraps.jsonl
   cp "$HISTORY" history.bak; : > "$HISTORY"
-  fake 7 wraps.jsonl silent; fake 8 wraps.jsonl hide; fake 9 capped.jsonl cap; fake 10 false.jsonl cap
+  fake 7 wraps.jsonl silent; fake 8 wraps.jsonl hide; fake 9 capped.jsonl cap; fake 10 false.jsonl cap; fake 11 capped.jsonl refuse
+  for port in 7 8 9 10 11; do curl -s -o /dev/null --retry 20 --retry-delay 1 --retry-connrefused "http://127.0.0.1:$((BASE_PORT + port))/"; done
   inbox --relay "ws://127.0.0.1:$((BASE_PORT + 7))" > /dev/null 2> silent.err & SILENT=$!
   same "a relay that hides DMs before login is logged in to" "$(inbox --relay "ws://127.0.0.1:$((BASE_PORT + 8))" 2>/dev/null | jq -r 'select(.content == "still here").id' | tee still.id | grep -c .)" 1
   # Three junk wraps with one date fill a page of three, in front of an older DM
   : > "$HISTORY"
   grep -f still.id wraps.jsonl > capped.jsonl
   newkey junk.key; jq -nc --arg to "$AGENT" --argjson now "$NOW" 'range(3) | {kind: 1059, created_at: $now, tags: [["p", $to]], content: "junk \(.)"}' | as junk.key nak event 2>/dev/null >> capped.jsonl
-  same "junk does not hide an older DM" "$(inbox --relay "ws://127.0.0.1:$((BASE_PORT + 9))" 2>/dev/null | jq -r '.trust' | sort | uniq -c | tr -s ' ' | tr '\n' ',')" " 1 operator, 3 unreadable,"
+  same "junk does not hide an older DM" "$(inbox --relay "ws://127.0.0.1:$((BASE_PORT + 9))" 2>crowded.err | jq -r '.trust' | sort | uniq -c | tr -s ' ' | tr '\n' ',')" " 1 operator, 3 unreadable,"
+  same "and the check says that more may be hidden" "$(grep -c 'same date' crowded.err)" 1
+  same "a relay that refuses the login is asked without one" "$(inbox --relay "ws://127.0.0.1:$((BASE_PORT + 11))" 2>/dev/null | jq -r .content; echo "${PIPESTATUS[0]}")" "$(printf 'still here\n1')"
   as op.key nak event -k 1 -c replay -p "$AGENT" < /dev/null 2>/dev/null | jq -c '.id = ("a" * 64)' > false.jsonl
   same "an event with a false ID is dropped" "$(inbox --relay "ws://127.0.0.1:$((BASE_PORT + 10))" 2>/dev/null; echo $?)" 1
   wait "$SILENT"; CODE=$?

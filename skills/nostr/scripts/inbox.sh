@@ -14,7 +14,7 @@ incomplete=0
 fail() { echo "[inbox: $1]" >&2; exit 2; }
 warn() { echo "[inbox: $1]" >&2; incomplete=1; }
 # nak puts the full bunker:// address, secret included, in its errors
-last_error() { sed 's#bunker://[^[:space:]]*#bunker://<redacted>#g' "$tmp/err" | grep . | tail -n 1; }
+last_error() { sed 's#bunker://[^[:space:]]*#bunker://<redacted>#g' "$tmp/err" | grep -v "^$\|failed to connect to any" | tail -n 1; }
 
 days=14 relays=() timeout=60
 while [ $# -gt 0 ]; do
@@ -100,7 +100,7 @@ jq -nRc --slurpfile trust "$tmp/trust.json" '
 # ---- fetch ----
 
 # fetch <relay> <nak req flags>: prints events, and warns when the relay did not serve them all.
-# Returns 4 when --force-pre-auth finds no login challenge.
+# With --force-pre-auth, returns 4 when there is no login challenge and 5 when the relay refuses the login.
 # shortcut: nak v0.23.0 hides a connection that drops halfway, so detect it here once nak reports it
 fetch() {
   local relay=$1 start=$SECONDS status reason
@@ -108,6 +108,7 @@ fetch() {
   limited nak req --auth "$@" "$relay" < /dev/null > "$tmp/got" 2> "$tmp/err"
   status=$?
   grep -q "no challenge, can't AUTH" "$tmp/err" && return 4
+  if [ "$status" = 3 ] && grep -q 'authenticating as' "$tmp/err"; then warn "$relay refused the login, so messages may be missing"; return 5; fi
   if [ "$status" != 0 ] || grep -q 'CLOSED:\|auth failed' "$tmp/err"; then
     read -r reason < <(last_error)
     warn "$relay failed: ${reason:-exit $status}"
@@ -120,24 +121,26 @@ fetch() {
   if nak verify < "$tmp/events" > /dev/null 2>&1; then cat "$tmp/events"; else warn "$relay sent invalid events, so all of its answer was dropped"; fi
 }
 
-# fetch_wraps <relay>
+# fetch_wraps <relay>: some relays leave out DMs before a login instead of asking for one, so log in first
 fetch_wraps() {
-  local relay=$1 before=$until next round login=--force-pre-auth
-  for round in {1..20}; do
-    # Some relays leave out DMs before a login instead of asking for one
+  local relay=$1 before=$until next status same_date pages=0 misses=0 crowded=0 login=--force-pre-auth
+  for _ in {1..25}; do
     fetch "$relay" "$login" --paginate -k 1059 -p "$me" -s "$dm_since" -u "$before" > "$tmp/page"
-    if [ $? = 4 ]; then
-      login=--force-pre-auth=false
-      fetch "$relay" "$login" --paginate -k 1059 -p "$me" -s "$dm_since" -u "$before" > "$tmp/page"
-    fi
-    [ -s "$tmp/page" ] || return 0
+    status=$?
+    # nak waits only a moment for the challenge, so a slow relay gets three tries
+    if [ "$status" = 4 ] && (( ++misses < 3 )); then continue; fi
+    if [ "$status" != 0 ]; then login=--force-pre-auth=false; continue; fi
+    [ -s "$tmp/page" ] || break
     cat "$tmp/page"
-    # nak stops paging at a full page with a single date, so ask again for what is older
-    read -r next < <(jq -s 'min_by(.created_at).created_at - 1' "$tmp/page")
-    [ "$next" -lt "$before" ] || return 0
+    # A relay that has more events of one second than fit on a page hides the rest, and nak stops paging there.
+    # Then this loop finds older events, or many share a date
+    (( ++pages < 2 )) || crowded=1
+    read -r next same_date < <(jq -rs '"\((map(.created_at) | min) - 1) \(group_by(.created_at) | map(length) | max)"' "$tmp/page")
+    [ "$same_date" -lt 100 ] || crowded=1
+    [ "$next" -lt "$before" ] || break
     before=$next
   done
-  warn "$relay has too many messages; not all were read"
+  [ "$crowded" = 0 ] || warn "$relay has many messages with the same date, which can hide others"
 }
 
 # --paginate leaves out events dated in the future unless -u allows them, and senders' clocks can be fast
@@ -157,7 +160,7 @@ for relay in "${inbox[@]}"; do fetch_wraps "$relay" >> "$tmp/wraps"; done
 
 # ---- sort out ----
 
-: > "$tmp/out"; : > "$tmp/ignored"
+: > "$tmp/out"
 jq -c --arg me "$me" --slurpfile seen "$tmp/seen.json" --slurpfile trust "$tmp/trust.json" '
   select(.kind == 1 and $trust[0][.pubkey] and ($seen[0][.id] | not) and any(.tags[]; .[0] == "p" and .[1] == $me))
   | {id, kind, from: .pubkey, trust: $trust[0][.pubkey], sent: .created_at, content, tags}' "$tmp/notes" >> "$tmp/out"
@@ -167,9 +170,10 @@ show() {
   jq -c --arg from "$1" --arg trust "$2" --arg problem "$3" \
     '{id, kind, from: (if $from == "" then null else $from end), trust: $trust, sent: .created_at, problem: $problem}' "$tmp/wrap" >> "$tmp/out"
 }
+# Saved at once, so that a check which is stopped early makes progress
 ignore() {
   jq -c --arg from "$1" '{id, kind, from: (if $from == "" then null else $from end), sent: .created_at,
-    handled_at: (now | floor), status: "ignored", reply_id: null}' "$tmp/wrap" >> "$tmp/ignored"
+    handled_at: (now | floor), status: "ignored", reply_id: null}' "$tmp/wrap" >> "$history" || warn "cannot write $history"
 }
 # open <peer> <file>: decrypts the content of the event in <file>
 open() {
@@ -221,5 +225,4 @@ while IFS= read -r line <&3; do
 done 3< "$tmp/todo"
 
 jq -cs 'unique_by(.id) | sort_by(.sent)[]' "$tmp/out" || exit 1
-cat "$tmp/ignored" >> "$history" || warn "cannot write $history"
 exit "$incomplete"
