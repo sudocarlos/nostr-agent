@@ -129,7 +129,7 @@ See [NIP-44 encryption and NIP-59 gift wrapping](nip44-59-encryption.md) for com
 - `nak fetch <nevent|npub|nip05|nostr:...>` — resolves with embedded relay hints and outbox DB.
 - `nak decode <npub>` prints hex and `nak encode npub <hex>` reverses it. Both handle the other NIP-19 types too (`nak encode nevent -r <relay>` adds hints).
 - `nak kind <n>` — Registry-of-Kinds lookup; `nak validate` — schema check.
-- `nak nip` / `nak nip <n>` — list NIPs (including unrecommended status) or print a NIP spec.
+- `nak nip` / `nak nip <n>` — list NIPs or print one. **"Not found" does not mean that a NIP does not exist:** v0.23.0 omits unrecommended NIPs and prints the same message when offline.
 - `nak curl` — HTTP requests with NIP-98 auth header.
 - `nak sync <relayA> <relayB>` — NIP-77 negentropy sync between relays.
 - `nak relay <url>` — fetch NIP-11 relay info JSON (add `--nip66=open,read,nip11` for relay probes).

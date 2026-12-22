@@ -37,6 +37,8 @@ Do **not** filter by authors on open public UGC feeds (kind 1, reactions, zaps, 
 
 ### NIP-72 community moderation (two-step author filter)
 
+NIP-72 is unrecommended. Use NIP-29 for new work, and this only for existing NIP-72 communities.
+
 ```sh
 # 1. Fetch community definition constrained to its owner:
 nak req -k 34550 -a <owner> -d <community-id> $NOSTR_RELAYS

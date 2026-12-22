@@ -7,11 +7,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Breaking changes
+- One skill, `nostr`, replaces five. The `nostr-git`, `nostr-security`, `nostr-dms` and `ngitscout` skills are gone, with their OpenCode commands. Security and DM guidance moved to [references](skills/nostr/references/).
+- Nothing is injected into sessions any more. The rules, harness notes and hooks are gone, so the key and payment rules apply only once the skill loads.
+- Removed `ngitscout`. Search `wss://index.ngit.dev` with `nak`, as [the skill](skills/nostr/SKILL.md) shows.
+- Removed `nostrctl hex`, `fetch`, `republish`, `patch`, `readback`, `relay-list`, `probe`, `crawl`, `verify-ids`, `blossom-upload` and `git verify`. [`nak` recipes](skills/nostr/references/nak.md) replace them, and `git ls-remote` on each server replaces `git verify`. `identity`, `watch` and `reply` stay.
+- Git work now needs `ngit`, and editing events needs `jq`.
+- Dropped the GRASP server notes, the NIP-34 event recipes and the legacy `htree` notes. They remain in [v0.5.0](https://github.com/sudocarlos/nostr-agent/tree/e753d42/skills/nostr-git).
+
+### Added
+- `references/identity.md`: first-use identity, `ngit` login, watching and replying.
+- `references/local-testing.md` and `tests/recipes.sh`: rehearse the `nak` and `ngit` recipes on loopback relays.
+
+### Fixed
+- `nak nip` omits unrecommended NIPs. The docs said it listed them.
+- NIP-72 is marked as unrecommended.
+- The docs no longer pass a `bunker://` URI as an argument.
+
 ## [0.5.0] - 2026-12-22
 
 ### Breaking changes
-- Removed `nostrctl git list`, `show`, `pr`, `pr-update`, `issue` and `status`. `git verify` remains. [Triage with `nak git`](skills/nostr-git/SKILL.md) requires a local `nip34.json` and returns text. The previous JSON summaries and address-only lookup are gone.
-- Use [`ngit send` or signed PR events](skills/nostr-git/references/nip34-proposals.md) and [`nak event` for issues and status](skills/nostr-git/references/nip34-issues.md). Preview by omitting relays, then publish the saved JSON and run `nostrctl readback` manually. Merge the reviewed SHA with Git. Check for automatic status publication by `ngit` before signing another event.
+- Removed `nostrctl git list`, `show`, `pr`, `pr-update`, `issue` and `status`. `git verify` remains. [Triage with `nak git`](https://github.com/sudocarlos/nostr-agent/blob/e753d42/skills/nostr-git/SKILL.md) requires a local `nip34.json` and returns text. The previous JSON summaries and address-only lookup are gone.
+- Use [`ngit send` or signed PR events](https://github.com/sudocarlos/nostr-agent/blob/e753d42/skills/nostr-git/references/nip34-proposals.md) and [`nak event` for issues and status](https://github.com/sudocarlos/nostr-agent/blob/e753d42/skills/nostr-git/references/nip34-issues.md). Preview by omitting relays, then publish the saved JSON and run `nostrctl readback` manually. Merge the reviewed SHA with Git. Check for automatic status publication by `ngit` before signing another event.
 - `ngitscout` no longer ships its Nostr baseline. The first Nostr search downloads it from GitHub, checks its SHA-256 hashes and caches it. Offline searches with an empty cache return no results.
 
 ### Added

@@ -5,7 +5,7 @@
     "name": "sudocarlos",
     "url": "https://github.com/sudocarlos"
   },
-  "description": "Multi-harness Nostr knowledge pack: rules, protocol/git/security/DM skills, ngitscout, and nostrctl CLI.",
+  "description": "One Nostr skill for coding agents: safe key handling, nak and ngit recipes, client security, DMs, zaps and Blossom.",
   "license": "MIT",
   "keywords": [
     "nostr",
@@ -14,7 +14,6 @@
     "ngit",
     "nak",
     "nostr-security",
-    "blossom",
-    "ngitscout"
+    "blossom"
   ]
 }

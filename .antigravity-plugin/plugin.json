@@ -6,11 +6,11 @@
     "name": "sudocarlos",
     "url": "https://github.com/sudocarlos"
   },
-  "description": "Multi-harness Nostr knowledge pack: rules, protocol/git/security/DM skills, ngitscout, and nostrctl CLI.",
+  "description": "One Nostr skill for coding agents: safe key handling, nak and ngit recipes, client security, DMs, zaps and Blossom.",
   "logo": "assets/logo.svg",
   "suggestedPrompts": [
-    "Scout Nostr NIP-34 and GitHub repos before we build this Nostr tool",
+    "Find existing Nostr projects before we build this tool",
     "Audit this Nostr client UI for XSS, URL/CSS injection, and author-filter gaps",
-    "Help me publish this repo to NIP-34 GRASP with ngit and verify read-back"
+    "Publish this repo with ngit and check every server has it"
   ]
 }
