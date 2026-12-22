@@ -15,6 +15,7 @@ import argparse
 import json
 import os
 import queue
+import re
 import shlex
 import shutil
 import signal
@@ -40,6 +41,16 @@ DEBUG = False
 def _debug(msg):
     if DEBUG:
         print(f"[debug] {msg}", file=sys.stderr)
+
+
+def _redact(text):
+    """nak puts the full bunker:// URI, secret included, in its connection errors."""
+    return re.sub(r"bunker://\S+", "bunker://<redacted>", text)
+
+
+def _debug_lines(pipe):
+    for line in pipe:
+        _debug(_redact(line.rstrip()))
 
 
 def _err(msg, code=1):
@@ -249,7 +260,7 @@ def run_nak(args, stdin_text=None, timeout=60, env=None, exit_on_timeout=True):
     cmd = [nak_bin] + list(args)
     _debug("RUN " + " ".join(cmd))
     try:
-        return subprocess.run(
+        res = subprocess.run(
             cmd,
             input=stdin_text,
             stdin=None if stdin_text is not None else subprocess.DEVNULL,
@@ -258,6 +269,8 @@ def run_nak(args, stdin_text=None, timeout=60, env=None, exit_on_timeout=True):
             timeout=timeout,
             env=env,
         )
+        res.stderr = _redact(res.stderr)
+        return res
     except subprocess.TimeoutExpired:
         if not exit_on_timeout:
             return subprocess.CompletedProcess(cmd, 124, "", f"nak timed out after {timeout}s")
@@ -692,8 +705,10 @@ def unwrap_gift_wrap(wrap_ev, env, timeout=20):
         env=env,
         exit_on_timeout=False,
     )
-    if res.returncode == 124:
-        raise TimeoutError
+    # A remote signer can refuse a good wrap, so its failures never prove the wrap is bad
+    remote = env.get("NOSTR_SECRET_KEY", "").startswith("bunker://")
+    if res.returncode == 124 or (remote and res.returncode != 0):
+        raise ConnectionError(res.stderr.strip())
     if res.returncode != 0 or not res.stdout.strip():
         _debug(f"gift unwrap failed for {wrap_ev.get('id', '?')}: {res.stderr.strip()}")
         return None
@@ -911,7 +926,7 @@ def cmd_watch(args):
                     cmd,
                     stdin=subprocess.DEVNULL,
                     stdout=subprocess.PIPE,
-                    stderr=None if DEBUG else subprocess.DEVNULL,
+                    stderr=subprocess.PIPE if DEBUG else subprocess.DEVNULL,
                     text=True,
                     bufsize=1,
                 )
@@ -925,6 +940,8 @@ def cmd_watch(args):
 
             with procs_lock:
                 active_procs.append(proc)
+            log_thread = threading.Thread(target=_debug_lines, args=(proc.stderr or [],), daemon=True)
+            log_thread.start()
             try:
                 assert proc.stdout is not None
                 for raw_line in proc.stdout:
@@ -944,6 +961,7 @@ def cmd_watch(args):
             except subprocess.TimeoutExpired:
                 proc.kill()
             finally:
+                log_thread.join(timeout=5)
                 with procs_lock:
                     if proc in active_procs:
                         active_procs.remove(proc)
@@ -1009,9 +1027,9 @@ def cmd_watch(args):
             if source_type == "dm":
                 try:
                     rumor = unwrap_gift_wrap(ev, sign_env)
-                except TimeoutError:
+                except ConnectionError as e:
                     print(
-                        f"[nostrctl: signer timed out on {outer_id}; left unseen, retry with --backfill]",
+                        f"[nostrctl: signer failed on {outer_id}: {e}; left unseen, retry with --backfill]",
                         file=sys.stderr,
                     )
                     continue
@@ -1156,13 +1174,19 @@ def cmd_reply(args):
             _err(pub.stderr.strip() or "failed to publish NIP-17 gift wrap", code=1)
         result = {"mode": "nip17", "id": wrapped_ev["id"], "to": to_hex, "relays": relays}
     else:
-        ev_args = ["event", "-k", "1"]
-        if args.root and args.root.lower() != args.reply_to.lower():
-            ev_args += ["-t", f"e={args.root.lower()};;root", "-t", f"e={args.reply_to.lower()};;reply"]
+        reply_to = args.reply_to.lower()
+        if args.root and args.root.lower() != reply_to:
+            tags = [["e", args.root.lower(), "", "root"], ["e", reply_to, "", "reply"]]
         else:
-            ev_args += ["-t", f"e={args.reply_to.lower()};;root"]
-        ev_args += ["-p", to_hex, "-c", message, "--auth"] + relays
-        pub = run_nak(ev_args, timeout=args.timeout, env=sign_env)
+            tags = [["e", reply_to, "", "root"]]
+        # On stdin, because `nak event -c` publishes the named file when the text starts with "@"
+        note = {"kind": 1, "created_at": int(time.time()), "tags": tags + [["p", to_hex]], "content": message}
+        pub = run_nak(
+            ["event", "--auth"] + relays,
+            stdin_text=json.dumps(note, ensure_ascii=False) + "\n",
+            timeout=args.timeout,
+            env=sign_env,
+        )
         if pub.returncode != 0:
             _err(pub.stderr.strip() or "failed to publish kind-1 reply", code=1)
         published = parse_jsonl_events(pub.stdout)
@@ -1216,7 +1240,7 @@ IDENTITY_INIT_EXAMPLES = """Examples:
 
 WATCH_EXAMPLES = """Examples:
   nostrctl watch --dry-run
-  nostrctl watch --once --backfill
+  nostrctl watch --once --backfill --rate-limit 0
   nostrctl watch --on-event 'python3 skills/nostr/scripts/on_event_conversation.py'
   nostrctl watch --all-notes --kinds notes,dms --relay wss://relay.primal.net
 """

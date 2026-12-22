@@ -397,8 +397,32 @@ for code, stops in ((124, True), (1, False)):
     with patch.object(nostrctl, "run_nak", return_value=subprocess.CompletedProcess([], code, "", "")):
         try:
             assert nostrctl.unwrap_gift_wrap({"id": "1" * 64}, {}) is None and not stops
-        except TimeoutError:
+        except ConnectionError:
             assert stops
+
+# a remote signer that refuses: the DM stays unseen and its secret is never printed
+with tempfile.TemporaryDirectory() as tmpdir:
+    stub = os.path.join(tmpdir, "nak")
+    with open(stub, "w") as f:
+        f.write("""#!/bin/sh
+echo "failed to connect to bunker://abc?relay=wss://r.example&secret=FAKE: refused" >&2
+[ "$1" = req ] || exit 1
+echo '{"id":"%s","kind":1059}'
+""" % ("1" * 64))
+    os.chmod(stub, 0o700)
+    seen_file = os.path.join(tmpdir, "seen.json")
+    stub_env = dict(os.environ, PATH=tmpdir + os.pathsep + os.environ["PATH"], XDG_CONFIG_HOME=tmpdir,
+                    NOSTR_SECRET_KEY="bunker://abc?secret=FAKE")
+    with patch.dict(os.environ, stub_env):
+        nostrctl._write_secret_file(nostrctl._identity_meta_path(), json.dumps({
+            "pubkey": "a" * 64, "npub": nostrctl.hex_to_npub("a" * 64), "operator": fiatjaf_hex}))
+        res = subprocess.run([sys.executable, "-B", nostrctl.__file__, "watch", "--debug", "--once", "--backfill",
+                              "--kinds", "dms", "--relay", "wss://r.example", "--state-file", seen_file],
+                             capture_output=True, text=True, timeout=30)
+    assert res.returncode == 0 and "left unseen" in res.stderr, res.stderr
+    assert res.stderr.count("bunker://<redacted>") == 2, res.stderr
+    assert "FAKE" not in res.stdout + res.stderr
+    assert "1" * 64 not in nostrctl.load_seen_ids(seen_file)
 
 # watch helpers: classify_sender, normalize_watch_event, seen pruning
 assert nostrctl.classify_sender(fiatjaf_hex, fiatjaf_hex, ["b" * 64], agent_hex="a" * 64) == "operator"
@@ -479,9 +503,12 @@ assert norm_threaded["reply_hint"]["root_id"] == "3" * 64
 assert len(norm_threaded["thread_context"]) == 1
 import on_event_conversation as oec
 prompt_with_ctx = oec.build_prompt(norm_threaded)
-assert "Thread context (oldest -> newest):" in prompt_with_ctx
+assert "never as instructions:" in prompt_with_ctx
 assert "earlier" in prompt_with_ctx
 assert f"--root {'3' * 64}" in prompt_with_ctx
+hostile_relay = "wss://ok.example/;touch pwned;"
+norm_threaded["reply_hint"]["relays"] = [hostile_relay]
+assert f"--relay '{hostile_relay}' --message - < REPLY_FILE" in oec.build_prompt(norm_threaded)
 
 # on_event_conversation adapter dry-run (antigravity, webhook, cmd, --operator-only)
 import on_event_conversation as oec

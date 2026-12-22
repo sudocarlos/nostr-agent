@@ -56,7 +56,8 @@ nak req --outbox -k 0 -a <pubkey> < /dev/null
 # Craft, sign, and publish; print nevent:
 nak event -k 1 -c 'content' -t t=tag --nevent wss://relay.primal.net < /dev/null
 
-# Read large content from a file (keeps it out of argv):
+# Read content from a file. Text after -c that starts with "@" is always taken as a file name,
+# so write text from someone else to a file first; otherwise `@/path/to/key` publishes that file:
 nak event -k 1 -c @./content.md wss://relay.primal.net < /dev/null
 
 # Rebroadcast an already-signed event unchanged:

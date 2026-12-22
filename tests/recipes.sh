@@ -121,6 +121,11 @@ nostrctl_recipes() (
   printf '%s' "it's \`pong\`" > reply.txt
   check "reply from a file" python3 -B "$CTL" reply --mode nip17 --to "$OP" --relay "$A" --message - < reply.txt
   same "operator can read the reply" "$(req -k 1059 -p "$OP" "$A" | NOSTR_SECRET_KEY=$OPKEY nak gift unwrap 2>/dev/null | jq -r .content)" "it's \`pong\`"
+  echo "not for publishing" > secret.txt
+  printf '%s' "@$PWD/secret.txt" > reply.txt
+  NOTE=$(req -k 1 -a "$OP" -l 1 "$A" | jq -r .id)
+  python3 -B "$CTL" reply --mode note --to "$OP" --reply-to "$NOTE" --root "$AGENT" --relay "$A" --message - < reply.txt >/dev/null 2>&1
+  same "a public reply starting with @ is sent as text, with its tags" "$(req -k 1 -a "$AGENT" "$A" | jq -c '[.content, .tags]')" "[\"@$PWD/secret.txt\",[[\"e\",\"$AGENT\",\"\",\"root\"],[\"e\",\"$NOTE\",\"\",\"reply\"],[\"p\",\"$OP\"]]]"
   exit "$FAILED"
 )
 

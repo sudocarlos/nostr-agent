@@ -23,6 +23,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `nak nip` omits unrecommended NIPs. The docs said it listed them.
 - NIP-72 is marked as unrecommended.
 - The docs no longer pass a `bunker://` URI as an argument.
+- `on_event_conversation.py` quotes the reply command. A sender's relay list could add shell commands to it.
+- `nostrctl reply --mode note` sends text that starts with `@` as text. `nak` treated it as a file to publish.
+- `nostrctl` no longer prints the `bunker://` URI when a remote signer fails.
+- `nostrctl watch` leaves a DM unseen when the signer fails, so `--backfill` can retry it.
+- `nostrctl identity init --generate` keeps an existing `agent.nsec` unless `--force` is given.
+- Thread context in agent prompts is marked as untrusted.
 
 ## [0.5.0] - 2026-12-22
 
