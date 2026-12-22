@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Breaking changes
 - Removed `nostrctl git list`, `show`, `pr`, `pr-update`, `issue` and `status`. `git verify` remains. [Triage with `nak git`](skills/nostr-git/SKILL.md) requires a local `nip34.json` and returns text. The previous JSON summaries and address-only lookup are gone.
-- Use [`ngit send` or signed PR events](skills/nostr-git/references/nip34-proposals.md) and [`nak event` for issues and status](skills/nostr-git/references/nip34-issues.md). Preview by omitting relays, then publish the saved JSON and run `nostrctl readback` manually. Merge the reviewed SHA with Git and verify the push before publishing merged status.
+- Use [`ngit send` or signed PR events](skills/nostr-git/references/nip34-proposals.md) and [`nak event` for issues and status](skills/nostr-git/references/nip34-issues.md). Preview by omitting relays, then publish the saved JSON and run `nostrctl readback` manually. Merge the reviewed SHA with Git. Check for automatic status publication by `ngit` before signing another event.
 
 ## [0.4.0] - 2026-12-20
 

@@ -88,7 +88,19 @@ nak git pr
 nak git pr "$ROOT"
 ```
 
-Check the signed PR and any updates from the original author. From the latest such update or the original PR, record the full event ID as `SOURCE_ID`, the full `c` commit ID as `TIP` and one reviewed HTTPS clone URL as `CLONE`. For GRASP, fetch that event's ref directly. `nak git pr pull` can pick up a new clone URL after review. Stop on any error.
+`nak git pr` shows the root ID even when an update supplies the tip. Fetch the signed root on each reviewed relay. Verify its ID and repo coordinate, then set `AUTHOR` to its hex `pubkey`.
+
+```sh
+nak req -k 1618 -i "$ROOT" "$RELAY"
+```
+
+Query each relay for updates by that author.
+
+```sh
+nak req -k 1619 -a "$AUTHOR" -t E="$ROOT" "$RELAY"
+```
+
+From the newest valid update across those relays, or the original PR if there are none, record the full event ID as `SOURCE_ID`, the full `c` commit ID as `TIP` and one reviewed HTTPS clone URL as `CLONE`. For GRASP, fetch that event's ref directly. `nak git pr pull` can pick up a new clone URL after review. Stop on any error.
 
 ```sh
 git switch "$TARGET" &&
@@ -103,15 +115,28 @@ git symbolic-ref --short HEAD | grep -Fxq -- "$TARGET" &&
   git merge --no-ff --no-edit "$TIP"
 ```
 
-Check that a new merge commit was created with `TIP` as its second parent. Test the result and record the full `git rev-parse HEAD` as `MERGE`. Push that commit to the reviewed `nostr://` origin.
+Check that a new merge commit was created with `TIP` as its second parent. Test the result and record the full `git rev-parse HEAD` as `MERGE`.
+
+### Push and check status
+
+**Before pushing a merge or applied patch**, check the helper's publication settings and destinations, including the signer's write relays. [ngit v3.3.0](https://github.com/DanConwayDev/ngit-cli/blob/v3.3.0/src/bin/ngit/git_remote_helper/push.rs#L252-L273) can publish kind 1631 during a push to `nostr://`, even if no relay accepts the new state. If status publication must wait for verification, stop before using an auto-publishing helper. Otherwise, with both actions authorized, push the reviewed merge.
 
 ```sh
 git push origin "${MERGE:?}:refs/heads/$TARGET"
 ```
 
-Follow [multi-GRASP verification](../SKILL.md) with one `--relay` per reviewed relay. Require `refs/heads/$TARGET` to equal `MERGE` on every server. Only then use the [status recipe](nip34-issues.md#inspect-create-and-change-status) with kind 1631 and `-t merge-commit="$MERGE" -t r="$MERGE"`. Review, publish and read back the saved event.
+After **every** push attempt, even on error, check each destination relay for an existing status against the proposal root.
 
-For patches, inspect the patch content, run `git apply --check 0001.patch`, then `git am 0001.patch`. Push and verify the branch. Use the [status recipe](nip34-issues.md#inspect-create-and-change-status) with kind 1631, adding `-t q="$PATCH_ID" -t applied-as-commits="$COMMIT" -t r="$COMMIT"` for the applied patch. The same recipe covers closing without merging, drafts and reopening.
+```sh
+nak req -k 1631 -t e="$ROOT" "$RELAY"
+```
+
+Check the signer, root and exact commit (`merge-commit`, ngit's `merge-commit-id`, or `applied-as-commits`). Follow [multi-GRASP verification](../SKILL.md) with explicit relays. Require the pushed SHA in signed state and on every server. If verification fails, report any premature status and stop.
+
+- If a matching status exists, [verify and reuse its signed JSON](nip34-issues.md#publish-and-verify-a-saved-event) for missing repo relays only.
+- If all queries succeeded and no matching status exists, use the [status recipe](nip34-issues.md#inspect-create-and-change-status) with kind 1631 and `-t merge-commit="$MERGE" -t r="$MERGE"`. Review, publish and read back the saved event.
+
+For patches, inspect the content, run `git apply --check 0001.patch`, then `git am 0001.patch`. Follow the same push and status checks with the patch root and applied SHA. For a manual 1631, use `-t q="$PATCH_ID" -t applied-as-commits="$COMMIT" -t r="$COMMIT"`.
 
 ## 3. Authorization & reconciliation rules
 
