@@ -56,4 +56,4 @@ python3 scripts/ngitscout.py tree owner/repo
 
 - Unauthenticated GitHub search allows ~10 req/min; keep `--limit` small (default 10).
 - On HTTP 403/429, the tool skips that forge with a stderr note — do not hammer retries.
-- **Query hygiene & offline fallback:** search with generic capability keywords only (never proprietary codenames or secrets); when offline, `nostr` searches available baseline and crawl data. Missing or invalid files produce a stderr note. An empty cache means no results.
+- **Query hygiene & offline fallback:** search with generic capability keywords only (never proprietary codenames or secrets); when offline, `nostr` searches available baseline and crawl data. Missing or invalid files produce a stderr note. An empty cache means no results, not that no project exists. If a sandbox blocks cache writes, set `XDG_CACHE_HOME` to a writable directory and search again.

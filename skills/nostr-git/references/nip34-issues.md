@@ -111,8 +111,11 @@ nak req -k 1630 -k 1631 -k 1632 -k 1633 -t e="$ROOT" "$RELAY"
   the `1631`, not the session.
 - Read back BOTH layers after publishing (count tasks per epic label against
   the manifest) before declaring the board live.
-- Reconcile every issue against the newest authorized status across the same
-  relays used for publication. Include reopenings and ignore unrelated signers.
+- **Open-set query:** on every relay used for publication, fetch the issues with
+  the kind-1621 `a`-tag query and each issue's statuses with the kind-1630 to
+  1633 `e`-tag query (both above). An issue is open unless its newest authorized
+  status across those relays is 1631, 1632 or 1633. Include reopenings and
+  ignore unrelated signers.
 - Close a batch by generating the `1631` events from a script file (one
   `nak event -k 1631 -c <resolution> -t e="<issue>;;root" -t p=<owner> -t a=<repo-atag>`
   per issue, saved for review before publishing) rather than

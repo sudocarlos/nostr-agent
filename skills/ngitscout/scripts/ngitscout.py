@@ -253,7 +253,7 @@ def _corpus_paths():
                     staged.replace(path)
             yield glob.escape(str(path))
         except (OSError, ValueError, http.client.HTTPException) as exc:
-            print(f"[nostr: skipping baseline {name} ({exc}), searching available cache]", file=sys.stderr)
+            print(f"[nostr: skipping baseline {name} ({exc}), searching available cache; if it is not writable, set XDG_CACHE_HOME to a writable directory]", file=sys.stderr)
     yield glob.escape(fresh)
 
 

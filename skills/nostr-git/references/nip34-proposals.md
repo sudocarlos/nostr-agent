@@ -146,7 +146,13 @@ Restore `ROOT` to the proposal ID before handling its status.
 - If a matching status exists, [verify and reuse its signed JSON](nip34-issues.md#publish-and-verify-a-saved-event) for missing repo relays only.
 - If all queries succeeded and no matching status exists, use the [status recipe](nip34-issues.md#inspect-create-and-change-status) with kind 1631 and `-t merge-commit="$MERGE" -t r="$MERGE"`. Review, publish and read back the saved event.
 
-For patches, inspect the content, run `git apply --check 0001.patch`, then `git am 0001.patch`. Follow the same push and status checks with the patch root and applied SHA. For a manual 1631, use `-t q="$PATCH_ID" -t applied-as-commits="$COMMIT" -t r="$COMMIT"`.
+For patches, set `PATCH_ID` to the full kind-1617 event ID and save its content as the patch file.
+
+```sh
+nak req --jq .content --jq-raw -k 1617 -i "$PATCH_ID" "$RELAY" > 0001.patch
+```
+
+Inspect the file, run `git apply --check 0001.patch`, then `git am 0001.patch`. Follow the same push and status checks with the patch root and applied SHA. For a manual 1631, use `-t q="$PATCH_ID" -t applied-as-commits="$COMMIT" -t r="$COMMIT"`.
 
 ## 3. Authorization & reconciliation rules
 
