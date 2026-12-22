@@ -1,5 +1,5 @@
 // OpenCode V1 + V2 plugin entrypoint for nostr-agent (zero external dependencies).
-// Loads root skills/ and injects Nostr rules into top-level sessions.
+// Registers root skills/ and a command per skill.
 
 import fs from "node:fs";
 import path from "node:path";
@@ -7,12 +7,6 @@ import { fileURLToPath } from "node:url";
 
 const pluginDir = path.dirname(fileURLToPath(import.meta.url));
 const sharedSkillsDir = path.resolve(pluginDir, "../../skills");
-const coreRulesPath = path.resolve(pluginDir, "../../rules/AGENTS.md");
-const harnessRulesPath = path.resolve(pluginDir, "../../harnesses/opencode/AGENTS.md");
-const RULES_MARKER = "# Nostr Agent Rules";
-const CHILD_SESSION_CACHE_MAX = 512;
-
-let cachedRules;
 
 function parseFrontmatter(content) {
   const match = content.match(/^---\r?\n([\s\S]*?)\r?\n---/);
@@ -70,56 +64,8 @@ export function loadSkills() {
   return skills;
 }
 
-export function loadRules() {
-  if (cachedRules !== undefined) return cachedRules;
-  try {
-    const core = fs.readFileSync(coreRulesPath, "utf8").trim();
-    const mapping = fs.readFileSync(harnessRulesPath, "utf8").trim();
-    cachedRules = [core, mapping].filter(Boolean).join("\n\n") || null;
-  } catch {
-    cachedRules = null;
-  }
-  return cachedRules;
-}
-
-function createChildSessionChecker(fetchSession) {
-  const cache = new Map();
-
-  return async function isChildSession(sessionID) {
-    if (!sessionID || typeof fetchSession !== "function") return false;
-    if (cache.has(sessionID)) return cache.get(sessionID);
-
-    let isChild = false;
-    try {
-      const result = await fetchSession(sessionID);
-      if (!result || typeof result !== "object" || Array.isArray(result) || result.error != null) {
-        return false;
-      }
-      const record = result.data && typeof result.data === "object" ? result.data : result;
-      isChild = Boolean(record.parentID);
-    } catch {
-      return false;
-    }
-
-    if (cache.size >= CHILD_SESSION_CACHE_MAX) {
-      const oldest = cache.keys().next().value;
-      if (oldest !== undefined) cache.delete(oldest);
-    }
-    cache.set(sessionID, isChild);
-    return isChild;
-  };
-}
-
-function alreadyHasRules(systemEntries) {
-  return systemEntries.some((entry) => {
-    const text = typeof entry === "string" ? entry : entry?.text;
-    return typeof text === "string" && text.includes(RULES_MARKER);
-  });
-}
-
 async function setup(ctx) {
   const skills = loadSkills();
-  const rules = loadRules();
 
   await ctx.skill.transform((editor) => {
     for (const skill of skills) {
@@ -146,23 +92,9 @@ async function setup(ctx) {
       });
     }
   });
-
-  if (rules && typeof ctx.session?.hook === "function") {
-    const isChildSession = createChildSessionChecker(
-      typeof ctx.session?.get === "function" ? (id) => ctx.session.get(id) : null,
-    );
-    const injectRules = async (event) => {
-      if (!event || !Array.isArray(event.system)) return;
-      if (alreadyHasRules(event.system)) return;
-      if (await isChildSession(event.sessionID)) return;
-      event.system.push({ type: "text", text: rules });
-    };
-    await ctx.session.hook("context", injectRules);
-    await ctx.session.hook("compaction", injectRules);
-  }
 }
 
-async function server({ client } = {}) {
+async function server() {
   const skillCommands = {};
   for (const skill of loadSkills()) {
     skillCommands[skill.name] = {
@@ -170,12 +102,6 @@ async function server({ client } = {}) {
       ...(skill.description ? { description: skill.description } : {}),
     };
   }
-  const rules = loadRules();
-  const isChildSession = createChildSessionChecker(
-    typeof client?.session?.get === "function"
-      ? (id) => client.session.get({ path: { id } })
-      : null,
-  );
 
   return {
     config: async (config) => {
@@ -187,17 +113,6 @@ async function server({ client } = {}) {
       config.command = config.command || {};
       for (const [name, cmd] of Object.entries(skillCommands)) {
         if (!(name in config.command)) config.command[name] = cmd;
-      }
-    },
-
-    "experimental.chat.system.transform": async (input, output) => {
-      if (!rules || !output || !Array.isArray(output.system)) return;
-      if (alreadyHasRules(output.system)) return;
-      if (await isChildSession(input?.sessionID)) return;
-      if (output.system.length > 0) {
-        output.system[output.system.length - 1] += "\n\n" + rules;
-      } else {
-        output.system.push(rules);
       }
     },
   };

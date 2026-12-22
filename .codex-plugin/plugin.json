@@ -8,7 +8,6 @@
   "description": "Multi-harness Nostr knowledge pack: rules, protocol/git/security/DM skills, ngitscout, and nostrctl CLI.",
   "license": "MIT",
   "skills": "./skills/",
-  "hooks": "./hooks/codex-hooks.json",
   "keywords": [
     "nostr",
     "nip34",

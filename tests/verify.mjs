@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { execFileSync, spawnSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import test from "node:test";
@@ -29,7 +29,7 @@ function walkFiles(dir) {
   return results;
 }
 
-test("all JSON manifests and hook configs parse cleanly, sync versions, and resolve existing paths", () => {
+test("all JSON manifests parse cleanly, sync versions, and resolve existing paths", () => {
   assert.equal(fs.existsSync(path.join(rootDir, "plugin.json")), true, "root plugin.json (Hermes Portable Agent Plugins v1) must exist");
 
   const jsonFiles = [
@@ -39,9 +39,6 @@ test("all JSON manifests and hook configs parse cleanly, sync versions, and reso
     ".claude-plugin/marketplace.json",
     ".codex-plugin/plugin.json",
     ".agents/plugins/marketplace.json",
-    "hooks.json",
-    "hooks/claude-code-hooks.json",
-    "hooks/codex-hooks.json",
     "package.json",
   ];
   const parsed = Object.fromEntries(jsonFiles.map((f) => [f, readJson(f)]));
@@ -68,7 +65,6 @@ test("all JSON manifests and hook configs parse cleanly, sync versions, and reso
   assert.equal(parsed[".agents/plugins/marketplace.json"].name, "nostr-agent-marketplace");
   const codexSource = parsed[".agents/plugins/marketplace.json"].plugins[0].source;
   assert.deepEqual(codexSource, { source: "local", path: "./" });
-  assert.ok(Array.isArray(parsed["hooks.json"]["nostr-agent-antigravity-rules"].SessionStart));
 
   const versions = [
     parsed["plugin.json"].version,
@@ -81,9 +77,7 @@ test("all JSON manifests and hook configs parse cleanly, sync versions, and reso
   assert.equal(new Set(versions).size, 1, `version mismatch across manifests: ${versions.join(", ")}`);
 
   const referencedPaths = [
-    parsed[".claude-plugin/plugin.json"].hooks,
     parsed[".codex-plugin/plugin.json"].skills,
-    parsed[".codex-plugin/plugin.json"].hooks,
     codexSource.path,
     parsed["package.json"].main,
   ];
@@ -92,114 +86,59 @@ test("all JSON manifests and hook configs parse cleanly, sync versions, and reso
   }
 });
 
-test("SessionStart hook emits Antigravity JSON and Claude Code / Codex hookSpecificOutput JSON", () => {
-  const script = path.join(rootDir, "hooks/session-start.mjs");
-  const core = readText("rules/AGENTS.md").trim();
-
-  const agyOut = execFileSync(process.execPath, [script, "antigravity"], { encoding: "utf8" });
-  const agyJson = JSON.parse(agyOut);
-  assert.equal(agyJson.injectSteps.length, 1);
-  assert.equal(
-    agyJson.injectSteps[0].systemMessage.systemMessage,
-    readText("harnesses/antigravity/AGENTS.md").trim(),
-  );
-  assert.equal(
-    agyJson.injectSteps[0].systemMessage.systemMessage.includes("# Nostr Agent Rules"),
-    false,
-    "Antigravity SessionStart must not duplicate rules/AGENTS.md",
-  );
-
-  const claudeOut = execFileSync(process.execPath, [script, "claude-code"], { encoding: "utf8" });
-  const claudeJson = JSON.parse(claudeOut);
-  assert.equal(claudeJson.hookSpecificOutput.hookEventName, "SessionStart");
-  assert.equal(
-    claudeJson.hookSpecificOutput.additionalContext,
-    `${core}\n\n${readText("harnesses/claude-code/AGENTS.md").trim()}`,
-  );
-
-  const codexOut = execFileSync(process.execPath, [script, "codex"], { encoding: "utf8" });
-  const codexJson = JSON.parse(codexOut);
-  assert.equal(codexJson.hookSpecificOutput.hookEventName, "SessionStart");
-  assert.equal(
-    codexJson.hookSpecificOutput.additionalContext,
-    `${core}\n\n${readText("harnesses/codex/AGENTS.md").trim()}`,
-  );
-
-  const invalid = spawnSync(process.execPath, [script, "../etc/passwd"], { encoding: "utf8" });
-  assert.notEqual(invalid.status, 0, "invalid harness argument must fail");
+test("nothing is injected into sessions: no manifest references hooks or rules", () => {
+  // Harnesses auto-discover these paths even when no manifest names them
+  for (const rel of ["hooks.json", "hooks", "rules"]) {
+    assert.equal(fs.existsSync(path.join(rootDir, rel)), false, `${rel} would inject context into every session`);
+  }
+  const manifests = [
+    "plugin.json",
+    ".antigravity-plugin/plugin.json",
+    ".claude-plugin/plugin.json",
+    ".claude-plugin/marketplace.json",
+    ".codex-plugin/plugin.json",
+    ".agents/plugins/marketplace.json",
+    "package.json",
+  ];
+  for (const rel of manifests) {
+    assert.doesNotMatch(readText(rel), /"(hooks|rules)"\s*:/, `${rel} must not declare hooks or rules`);
+  }
 });
 
-test("OpenCode V1 and V2 entrypoints load one skill and gate rule injection on child sessions", async () => {
+test("OpenCode V1 and V2 entrypoints register one skill and its command", async () => {
   const { default: plugin } = await import("../index.js");
-  const { loadSkills, loadRules } = await import("../.opencode/plugins/nostr-agent.js");
+  const { loadSkills } = await import("../.opencode/plugins/nostr-agent.js");
 
   const skills = loadSkills();
   assert.deepEqual(skills.map((s) => s.id), ["nostr"]);
-  const expectedRules = `${readText("rules/AGENTS.md").trim()}\n\n${readText("harnesses/opencode/AGENTS.md").trim()}`;
-  assert.equal(loadRules(), expectedRules);
 
   const registeredSkills = [];
   const registeredCommands = [];
   const prompted = [];
-  const v2Hooks = new Map();
-  const sessions = new Map([
-    ["root-1", { id: "root-1" }],
-    ["child-1", { id: "child-1", parentID: "root-1" }],
-  ]);
 
   await plugin.setup({
     skill: { transform: async (fn) => fn({ add: (s) => registeredSkills.push(s) }) },
     command: { transform: async (fn) => fn({ add: (c) => registeredCommands.push(c) }) },
     session: {
-      get: async (id) => sessions.get(id),
-      hook: async (name, fn) => v2Hooks.set(name, fn),
       prompt: async (args) => prompted.push(args),
     },
   });
 
   assert.equal(registeredSkills.length, 1);
   assert.equal(registeredCommands.length, 1);
-  assert.ok(v2Hooks.has("context") && v2Hooks.has("compaction"));
+  await registeredCommands[0].execute({ sessionID: "s1", prompt: { text: "find a relay" } });
+  assert.equal(prompted[0].text, "Load and execute the `nostr` skill.\n\nfind a relay");
 
-  const rootEvent = { sessionID: "root-1", system: [] };
-  await v2Hooks.get("context")(rootEvent);
-  assert.equal(rootEvent.system.length, 1);
-  assert.equal(rootEvent.system[0].text, expectedRules);
-  await v2Hooks.get("compaction")(rootEvent);
-  assert.equal(rootEvent.system.length, 1, "idempotent marker prevents double injection");
-
-  const childEvent = { sessionID: "child-1", system: [] };
-  await v2Hooks.get("context")(childEvent);
-  assert.equal(childEvent.system.length, 0, "child subagent session must not receive controller rules");
-
-  const v1 = await plugin.server({
-    client: {
-      session: {
-        get: async ({ path: { id } }) => ({ data: sessions.get(id) }),
-      },
-    },
-  });
+  const v1 = await plugin.server();
+  assert.deepEqual(Object.keys(v1), ["config"]);
 
   const config = {};
   await v1.config(config);
   assert.equal(config.skills.paths.length, 1);
   assert.equal(Object.keys(config.command).length, 1);
-
-  const v1RootOut = { system: ["base system prompt"] };
-  await v1["experimental.chat.system.transform"]({ sessionID: "root-1" }, v1RootOut);
-  assert.ok(v1RootOut.system[0].includes(expectedRules));
-
-  const v1ChildOut = { system: ["base system prompt"] };
-  await v1["experimental.chat.system.transform"]({ sessionID: "child-1" }, v1ChildOut);
-  assert.equal(v1ChildOut.system[0], "base system prompt");
 });
 
-test("rules/AGENTS.md is harness-neutral and skills/harnesses pass strict hygiene", () => {
-  const core = readText("rules/AGENTS.md");
-  for (const leak of ["Antigravity", "Claude Code", "Codex", "OpenCode", "Hermes", "Harness Tool Mapping ("]) {
-    assert.equal(core.includes(leak), false, `rules/AGENTS.md must not mention ${leak}`);
-  }
-
+test("skills pass strict hygiene", () => {
   // SKILL.md loads whole and its description is always in context, so both stay small
   const skillText = readText("skills/nostr/SKILL.md");
   assert.ok(Buffer.byteLength(skillText) <= 5 * 1024, "skills/nostr/SKILL.md exceeds 5 KB");
@@ -243,14 +182,6 @@ test("rules/AGENTS.md is harness-neutral and skills/harnesses pass strict hygien
     }
   }
 
-  for (const harness of ["antigravity", "claude-code", "codex", "opencode"]) {
-    assert.equal(
-      fs.existsSync(path.join(rootDir, "harnesses", harness, "skills")),
-      false,
-      `unexpected duplicate skills dir under harnesses/${harness}/skills`,
-    );
-  }
-
   const globalForbidden = [
     "/Users/",
     "/root/",
@@ -264,13 +195,7 @@ test("rules/AGENTS.md is harness-neutral and skills/harnesses pass strict hygien
   ];
   const codeForbidden = ["~/", "$("];
   const shellForbidden = ["~/", "$(", "<<"];
-  const files = [
-    ...walkFiles(path.join(rootDir, "skills")),
-    ...walkFiles(path.join(rootDir, "harnesses")),
-    path.join(rootDir, "rules/AGENTS.md"),
-  ];
-  for (const file of files) {
-    if (file.endsWith(".jsonl")) continue;
+  for (const file of walkFiles(path.join(rootDir, "skills"))) {
     const text = fs.readFileSync(file, "utf8");
     const rel = path.relative(rootDir, file);
     for (const pattern of globalForbidden) {
