@@ -566,6 +566,9 @@ def load_seen_ids(path, now=None):
 
 def save_seen_ids(path, seen, now=None, max_entries=MAX_SEEN_IDS):
     now = int(time.time()) if now is None else int(now)
+    # Keep what another watch saved; shortcut: no lock, add one if two runs must save at the same instant
+    for k, v in load_seen_ids(path, now).items():
+        seen.setdefault(k, v)
     cutoff = now - SEEN_TTL_SECONDS
     for k in [k for k, v in seen.items() if int(v) < cutoff]:
         del seen[k]
@@ -718,25 +721,28 @@ def unwrap_gift_wrap(wrap_ev, env, timeout=20):
     return events[0] if events else None
 
 
-def resolve_dm_relays(pubkey_hex, fallback_relays, timeout=20):
+def resolve_dm_relays(pubkey_hex, fallback_relays, env, timeout=20):
     res = run_nak(
-        ["req", "-k", "10050", "-a", pubkey_hex, "-l", "1"] + list(fallback_relays),
+        ["req", "--auth", "-k", "10050", "-a", pubkey_hex, "-l", "1"] + list(fallback_relays),
         timeout=timeout,
+        env=env,
         exit_on_timeout=False,
     )
+    # No answer is not the same as no list: the fallback relays would be the wrong inbox
+    if res.returncode != 0:
+        raise ConnectionError(f"DM relay lookup failed: {res.stderr.strip()}")
     relays = []
-    if res.returncode == 0:
-        events = parse_jsonl_events(res.stdout)
-        if events:
-            latest = max(events, key=lambda e: e.get("created_at", 0))
-            for tag in latest.get("tags", []):
-                if isinstance(tag, list) and len(tag) >= 2 and tag[0] == "relay":
-                    try:
-                        url = _normalize_relay_url(str(tag[1]))
-                    except ValueError:
-                        continue
-                    if url.startswith(("ws://", "wss://")) and url not in relays:
-                        relays.append(url)
+    events = parse_jsonl_events(res.stdout)
+    if events:
+        latest = max(events, key=lambda e: e.get("created_at", 0))
+        for tag in latest.get("tags", []):
+            if isinstance(tag, list) and len(tag) >= 2 and tag[0] == "relay":
+                try:
+                    url = _normalize_relay_url(str(tag[1]))
+                except ValueError:
+                    continue
+                if url.startswith(("ws://", "wss://")) and url not in relays:
+                    relays.append(url)
     return relays or list(fallback_relays)
 
 
@@ -863,11 +869,12 @@ def cmd_watch(args):
         )
 
     notes_relays = parse_relays(args.relay) or list(DEFAULT_RELAYS)
-    dm_relays = (
-        parse_relays(args.dm_relay)
-        if args.dm_relay
-        else (resolve_dm_relays(agent_hex, notes_relays) if ("dms" in kinds and not args.dry_run) else list(notes_relays))
-    )
+    dm_relays = parse_relays(args.dm_relay) or list(notes_relays)
+    if "dms" in kinds and not args.dm_relay and not args.dry_run:
+        try:
+            dm_relays = resolve_dm_relays(agent_hex, notes_relays, sign_env)
+        except ConnectionError as e:
+            _err(f"{e}; start watch again once the relays answer, or pass --dm-relay")
     seen_path = args.state_file or _watch_seen_path()
     now_ts = int(time.time())
     stream = not args.once
@@ -1055,8 +1062,12 @@ def cmd_watch(args):
                 if cached and (now_ev - cached[1]) < 3600:
                     reply_relays = cached[0]
                 else:
-                    reply_relays = resolve_dm_relays(rumor["pubkey"], dm_relays)
-                    dm_relay_cache[rumor["pubkey"]] = (reply_relays, now_ev)
+                    try:
+                        reply_relays = resolve_dm_relays(rumor["pubkey"], dm_relays, sign_env)
+                        dm_relay_cache[rumor["pubkey"]] = (reply_relays, now_ev)
+                    except ConnectionError as e:
+                        _debug(e)
+                        reply_relays = dm_relays
                 peer_hist = list(dm_history.get(rumor["pubkey"], []))
                 payload = normalize_watch_event(
                     rumor,
@@ -1130,7 +1141,10 @@ def cmd_reply(args):
     relays = parse_relays(args.relay)
     if not relays:
         if args.mode == "nip17" and not args.dry_run:
-            relays = resolve_dm_relays(to_hex, DEFAULT_RELAYS)
+            try:
+                relays = resolve_dm_relays(to_hex, DEFAULT_RELAYS, sign_env)
+            except ConnectionError as e:
+                _err(f"{e}; nothing was sent, try again or pass --relay")
         else:
             relays = list(DEFAULT_RELAYS)
 

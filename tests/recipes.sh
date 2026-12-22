@@ -138,6 +138,9 @@ nostrctl_recipes() (
   python3 -B "$CTL" watch --backfill --kinds dms --relay "$A" --state-file "$PWD/live.json" < /dev/null > live.out 2>/dev/null & WATCH=$!
   for _ in 1 2 3 4 5 6 7 8 9 10; do [ -s live.out ] && break; sleep 1; done
   kill "$WATCH"; wait "$WATCH" 2>/dev/null
+  refuse "watch does not start when the relay lookup fails" ctl watch --once --kinds dms --relay ws://127.0.0.1:1
+  NOSTR_SECRET_KEY=$AGENTKEY nak event --auth -k 10050 -t relay="$A" "$INBOX" < /dev/null >/dev/null 2>&1
+  same "the relay lookup logs in too" "$(ctl watch --once --backfill --kinds dms --relay "$INBOX" --state-file "$PWD/lookup.json" 2>/dev/null | jq -r .content)" ping
   same "a live watch logs in to the inbox relay" "$(jq -r .content live.out)" locked
   exit "$FAILED"
 )

@@ -435,7 +435,44 @@ with patch.object(nostrctl, "run_nak", return_value=subprocess.CompletedProcess(
 # one broken address in a relay list must not stop watch or reply
 inbox = json.dumps({"id": "1" * 64, "kind": 10050, "tags": [["relay", "wss://[abc"], ["relay", "wss://ok.example/"]]})
 with patch.object(nostrctl, "run_nak", return_value=subprocess.CompletedProcess([], 0, inbox, "")):
-    assert nostrctl.resolve_dm_relays("a" * 64, ["wss://fallback.example"]) == ["wss://ok.example"]
+    assert nostrctl.resolve_dm_relays("a" * 64, ["wss://fallback.example"], {}) == ["wss://ok.example"]
+
+# a failed lookup must not look like "no list", which means the default relays
+with patch.object(nostrctl, "run_nak", return_value=subprocess.CompletedProcess([], 3, "", "no relay")):
+    try:
+        nostrctl.resolve_dm_relays("a" * 64, ["wss://fallback.example"], {})
+        raise AssertionError("expected ConnectionError")
+    except ConnectionError:
+        pass
+
+# while watch runs, a failed lookup of the sender's relays does not stop the DM
+with tempfile.TemporaryDirectory() as tmpdir:
+    stub = os.path.join(tmpdir, "nak")
+    with open(stub, "w") as f:
+        f.write("""#!/bin/sh
+case "$*" in
+  gift*) echo '{"id":"%s","kind":14,"pubkey":"%s","created_at":1,"content":"still here","tags":[]}' ;;
+  *" 1059 "*) echo '{"id":"%s","kind":1059}' ;;
+  *) exit 3 ;;
+esac
+""" % ("2" * 64, fiatjaf_hex, "1" * 64))
+    os.chmod(stub, 0o700)
+    stub_env = dict(os.environ, PATH=tmpdir + os.pathsep + os.environ["PATH"], XDG_CONFIG_HOME=tmpdir,
+                    NOSTR_SECRET_KEY="bunker://abc")
+    with patch.dict(os.environ, stub_env):
+        nostrctl._write_secret_file(nostrctl._identity_meta_path(), json.dumps({
+            "pubkey": "a" * 64, "npub": nostrctl.hex_to_npub("a" * 64), "operator": fiatjaf_hex}))
+        res = subprocess.run([sys.executable, "-B", nostrctl.__file__, "watch", "--once", "--backfill", "--kinds", "dms",
+                              "--dm-relay", "wss://r.example", "--state-file", os.path.join(tmpdir, "seen.json")],
+                             capture_output=True, text=True, timeout=30)
+    assert res.returncode == 0 and "still here" in res.stdout, res.stderr
+
+# a live watch and a poll share one seen file
+with tempfile.TemporaryDirectory() as tmpdir:
+    shared = os.path.join(tmpdir, "seen.json")
+    nostrctl.save_seen_ids(shared, {"poll": 1000}, now=1000)
+    nostrctl.save_seen_ids(shared, {"live": 1001}, now=1001)
+    assert set(nostrctl.load_seen_ids(shared, now=1001)) == {"poll", "live"}
 
 # a bech32 id would publish a broken e tag
 with contextlib.redirect_stderr(io.StringIO()) as err:

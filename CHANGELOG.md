@@ -33,6 +33,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `nostrctl watch` looks back five days for DMs, because their dates can be shifted by two days.
 - `nostrctl watch` logs in to relays that serve DMs only to their recipient.
 - A broken relay address in a kind-10050 list no longer stops `nostrctl watch` or `reply`.
+- `nostrctl watch` and `reply` stop with an error when the DM relay lookup fails. They used the default relays without a warning.
+- A single `nostrctl watch --once` poll and a running `watch` keep each other's list of handled messages.
 - `nostrctl reply --mode note` rejects event IDs that are not hex.
 
 ## [0.5.0] - 2026-12-22
