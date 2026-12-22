@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Breaking changes
+- Removed `nostrctl git list`, `show`, `pr`, `pr-update`, `issue` and `status`. `git verify` remains. [Triage with `nak git`](skills/nostr-git/SKILL.md) requires a local `nip34.json` and returns text. The previous JSON summaries and address-only lookup are gone.
+- Use [`ngit send` or signed PR events](skills/nostr-git/references/nip34-proposals.md) and [`nak event` for issues and status](skills/nostr-git/references/nip34-issues.md). Preview by omitting relays, then publish the saved JSON and run `nostrctl readback` manually. `nak git pr merge` publishes merged status before the branch push.
+
 ## [0.4.0] - 2026-12-20
 
 ### Added

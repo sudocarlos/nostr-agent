@@ -27,26 +27,34 @@ ngit pr list --json
 ```
 `ngit send` pushes branch refs to GRASP (for PRs) or formats patches and publishes the NIP-34 events to the repo's announced relays.
 
-### Option B: `nostrctl.py git pr` / `pr-update` (branch PR `kind 1618` / `1619`, no `ngit` required)
-Publishes `kind 1618` or `kind 1619`, pushes `<tip>:refs/nostr/<event-id>` to the target GRASP server(s), and runs multi-relay readback + `git ls-remote` verification automatically:
-```bash
-# Preview tags and target relays/clones offline
-python3 ../nostr/scripts/nostrctl.py git pr \
-  --repo 30617:<owner-hex>:<repo> \
-  --subject "fix: handle empty retention range" \
-  --body-file pr.md \
-  --dry-run --json
+### Option B: Noninteractive branch PRs with `nak event`
 
-# Publish kind-1618 PR and push refs/nostr/<pr-id> (auto-detects branch, tip, merge-base from cwd)
-python3 ../nostr/scripts/nostrctl.py git pr \
-  --repo 30617:<owner-hex>:<repo> \
-  --subject "fix: handle empty retention range" \
-  --body-file pr.md
+Use the approved `NOSTR_SECRET_KEY` signer. From the target's kind-30617 announcement, set `REPO` to `30617:<owner-hex>:<repo-id>`, `OWNER` to the owner's hex pubkey, `EUC` to the earliest unique commit and `CLONE` to a reviewed GRASP HTTP clone URL. Use `git rev-parse HEAD` for the full `TIP`, `git branch --show-current` for `BRANCH` and `git merge-base HEAD origin/main` for `BASE` (adjust the target branch). Save each preview outside the checkout.
 
-# After rebasing or adding commits, publish kind-1619 update (accepts 8+ char prefix or full ID)
-python3 ../nostr/scripts/nostrctl.py git pr-update <pr-id-or-prefix> \
-  --repo 30617:<owner-hex>:<repo>
+For a new PR, sign a kind-1618 event without relay arguments.
+
+```sh
+nak event -k 1618 -t a="$REPO" -p "$OWNER" -t r="$EUC" -t subject="Handle empty retention range" \
+  -t c="$TIP" -t clone="$CLONE" -t branch-name="$BRANCH" -t merge-base="$BASE" \
+  -c @pr.md < /dev/null > pr.json
 ```
+
+For an update, refresh `TIP` and `BASE`. Sign as the original PR author. Use the original kind-1618 event's full ID for `ROOT` and its hex pubkey for `AUTHOR`. Keep the content empty.
+
+```sh
+nak event -k 1619 -t a="$REPO" -p "$OWNER" -t r="$EUC" \
+  -t E="$ROOT" -t e="$ROOT" -t P="$AUTHOR" -p "$AUTHOR" \
+  -t c="$TIP" -t clone="$CLONE" -t merge-base="$BASE" -c '' < /dev/null > update.json
+```
+
+For **each** PR or update, review the signed JSON and [publish the saved file](nip34-issues.md#publish-and-verify-a-saved-event) to the repo relays **before pushing**. Use that file's own `id` as `ID`, including for kind 1619. Keep the original PR ref intact. Repeat the push and comparison for each target server (list multiple URLs in one `clone` tag separated by semicolons).
+
+```sh
+git push "$CLONE" "$TIP:refs/nostr/$ID"
+git ls-remote --exit-code "$CLONE" "refs/nostr/$ID"
+```
+
+Require the exact `TIP` on each server and confirm event readback. In a local `nak serve --grasp` test, pushing first could return HTTP 403. If a push fails, check event delivery and server policy before retrying the same ref.
 
 ### Option C: `git format-patch` + `nak` fallback (email-style patch `kind 1617`)
 Useful when `ngit` is not installed or when contributing a single clean patch directly to a repo's relays:
@@ -57,58 +65,42 @@ git format-patch -1 HEAD --stdout > 0001-fix.patch
 # 2. Fetch the target repo's kind-30617 to read its relays and euc commit
 nak req -k 30617 -a <owner-hex> -d <repo> wss://relay.ngit.dev wss://gitnostr.com
 
-# 3. Publish kind-1617 patch using NOSTR_SECRET_KEY or --sec (never pass raw nsec in logs)
+# 3. Preview a patch with the approved NOSTR_SECRET_KEY signer
 nak event -k 1617 \
   -t a="30617:<owner-hex>:<repo>" \
   -t p="<owner-hex>" \
   -t r="<euc-sha>" \
   -t t=root \
-  -t subject="fix: handle empty retention range" \
-  -c @0001-fix.patch \
-  wss://relay.ngit.dev wss://gitnostr.com
+  -t subject="Handle empty retention range" \
+  -c @0001-fix.patch < /dev/null > patch.json
 ```
-Read back the published patch ID from every target relay before considering it delivered.
+Review the patch and [publish and verify the saved event](nip34-issues.md#publish-and-verify-a-saved-event).
 
 ## 2. Maintainer workflow: triage, apply, merge, and close
 
-### Triage open proposals mechanically
-Never rely on eyeballing a single relay. Reconcile proposals (`1617`, `1618`, `1619`) against status events (`1630`–`1633`) across all announced repo relays:
-```bash
-python3 ../nostr/scripts/nostrctl.py git list 30617:<owner-hex>:<repo> --type proposals --state open
-python3 ../nostr/scripts/nostrctl.py git show <id-or-8char-prefix> --repo 30617:<owner-hex>:<repo>
+### Inspect and merge
+
+Run these text commands in a repo with `nip34.json`. Set `ROOT` to the full PR ID and `CTL` to the path to `skills/nostr/scripts/nostrctl.py`. Use `--all` for closed items or append a unique ID prefix to inspect a thread. Check the latest kind-1619 tip from the original PR author and review the clone URL before fetching.
+
+```sh
+nak git patch
+nak git pr
+nak git pr "$ROOT"
+nak git pr pull "$ROOT"
+git diff "HEAD...refs/nostr/pr/$ROOT"
 ```
 
-### Apply or merge locally
-- **For a `kind 1617` patch:** Save the event's `content` to a `.patch` file, inspect the diff, and apply with `git am 0001.patch` (or `git apply --check 0001.patch` first).
-- **For a `kind 1618` / `1619` PR:** Read the latest tip SHA (`c` tag — use the newest `kind 1619` update from the PR author if present) and `clone` URL, then fetch and review locally:
-  ```bash
-  git fetch https://<grasp-host>/<contributor-npub>/<repo>.git <tip-sha>
-  git diff HEAD...FETCH_HEAD
-  git merge --ff-only FETCH_HEAD   # or git merge FETCH_HEAD / git cherry-pick
-  ```
+For a branch PR, check out the target branch first. Review and test the fetched tip. With publication authorized, `nak git pr merge` merges into the current branch and publishes kind 1631 with the merge commit. It does **not** push the target branch. With a configured `nostr://` origin, push the branch and verify the resulting kind-30618 state.
 
-### Push updated refs and publish status (`1631` / `1632`)
-1. Push the updated branch to your `nostr://` remote (`git push origin <default-branch>`), which signs and publishes the new `kind 30618` state event and pushes git objects to all configured GRASP servers.
-2. Verify multi-GRASP sync:
-   ```bash
-   python3 ../nostr/scripts/nostrctl.py git verify 30617:<owner-hex>:<repo>
-   ```
-3. Publish the NIP-34 status event (`1631` Applied/Merged or `1632` Closed) with `merge-commit` and `applied-as-commits` tags, plus automatic multi-relay readback:
-   ```bash
-   # Mark merged/applied (kind 1631)
-   python3 ../nostr/scripts/nostrctl.py git status <root-event-id> \
-     --repo 30617:<owner-hex>:<repo> \
-     --status applied \
-     --merge-commit <merge-sha> \
-     --applied-commit <commit-sha> \
-     -c "Merged into main and verified tests."
+```sh
+nak git pr merge "$ROOT"
+git push origin main
+python3 "$CTL" git verify "$REPO"
+```
 
-   # Or close without merging (kind 1632)
-   python3 ../nostr/scripts/nostrctl.py git status <root-event-id> \
-     --repo 30617:<owner-hex>:<repo> \
-     --status closed \
-     -c "Superseded by newer patch."
-   ```
+Read back the merged status on each relay. If needed, find its ID with `nak req -k 1631 -a "$MAINTAINER" -t e="$ROOT" "$RELAY"` and check the merge SHA. If the push fails, report the discrepancy and retry the push without issuing another status.
+
+For patches, inspect the patch content, run `git apply --check 0001.patch`, then `git am 0001.patch`. Push and verify the branch. Use the [status recipe](nip34-issues.md#inspect-create-and-change-status) with kind 1631, adding `-t q="$PATCH_ID" -t applied-as-commits="$COMMIT" -t r="$COMMIT"` for the applied patch. The same recipe covers closing without merging, drafts and reopening.
 
 ## 3. Authorization & reconciliation rules
 

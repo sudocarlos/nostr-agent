@@ -17,7 +17,7 @@ Load when publishing a repo, submitting a PR, managing NIP-34 issues, cloning/in
 **Standing preference:** Publish through standard **NIP-34 + multi-GRASP** (`ngit` CLI, `nostr://` remotes, replicated across 2+ GRASP servers) as the primary path — plain git smart-HTTP plus one signed state event (kind 30618), instant `ls-remote`, no blob-pack upload dance, and interchangeable static web viewers (`gitano`, `gitworkshop.dev`, `viewsource.win`). Include a personal GRASP server (e.g., Pyramid / `khatru/grasp`) when available, and **default to 2+ public GRASP servers** (such as `relay.ngit.dev`, `gitnostr.com`, `basspistol.org`) when no personal GRASP server exists. Use `htree` only for repos already hosted on `htree`.
 
 Supporting references (relative to this skill):
-- `references/nip34-proposals.md` — submitting, reviewing, merging, and closing NIP-34 patches (1617) and branch PRs (1618/1619) with `ngit`, `nak`, and `nostrctl.py git`.
+- `references/nip34-proposals.md` — submitting, reviewing, merging, and closing NIP-34 patches (1617) and branch PRs (1618/1619) with `ngit` and `nak`.
 - `references/nip34-issues.md` — kind-1621 issues and kind-1630..1633 status events as a protocol-native task queue.
 - `references/grasp01-server.md` — server-side GRASP-01 implementation, push auth, pkt-line framing, interop, and testing.
 
@@ -52,14 +52,11 @@ Supporting references (relative to this skill):
    ```
    Future pushes are plain `git push origin <branch>`.
 
-### Proposals (patches & PRs), issues, and mechanical triage
+### Issues and proposals
 
-- Manage NIP-34 proposals (`kind 1617` patches, `kind 1618` PRs, `kind 1619` updates) and issues (`kind 1621`) natively on the repo's announced relays — see `references/nip34-proposals.md` and `references/nip34-issues.md`.
-- Reconcile open/merged/closed items mechanically instead of eyeballing relays:
-  ```bash
-  python3 ../nostr/scripts/nostrctl.py git list 30617:<hex-pubkey>:<repo> --state open
-  python3 ../nostr/scripts/nostrctl.py git status <root-event-id> --repo 30617:<hex-pubkey>:<repo> --status applied --merge-commit <sha>
-  ```
+- In a checkout with a local `nip34.json`, use `nak git issue`, `nak git pr`, or `nak git patch`. Append an ID or unique prefix to inspect one item. These commands produce text and require local repo configuration. Check [author closures](references/nip34-issues.md#publish-and-verify-a-saved-event) against raw status events. For raw JSON by address, use `nak req` with the repo's `a` tag and explicit relays.
+- With `nak` v0.23.0, issue creation, PR send/update and close require interactive input. Piping `y` can abort. For agents, use [signed issue and status events](references/nip34-issues.md) and [PR submission and updates](references/nip34-proposals.md). Preview without relays, review, publish the saved JSON unchanged and run `nostrctl.py readback` explicitly.
+- **Publishing warning** — `nak git push` also attempted to announce a local-only repo on `relay.damus.io` and `nos.lol` in testing. Avoid it when destinations must be restricted. Check the configured remotes and relay list before publishing.
 
 ### Visual verification & interchangeable static viewers
 
