@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Breaking changes
+- Removed `nostrctl.py` and `on_event_conversation.py`, and with them live watching, `--on-event` callbacks and conversations started from a message. Check the inbox when asked or from a scheduled task instead, as [identity.md](skills/nostr/references/identity.md) shows. A saved identity keeps working; `watch-seen.json` is no longer read, so the first check can show older messages again.
+- Python is no longer needed. Checking the inbox needs `jq`.
+
+### Added
+- `scripts/inbox.sh` prints unseen mentions and NIP-17 DMs. It looks back 14 days, hides strangers' text, says when a relay did not answer, and leaves a message unseen until it is marked as handled. It can still miss messages without a warning; see its [known limits](skills/nostr/references/identity.md#known-limits).
+- `nak` and `jq` recipes to set up an identity, change who may reach the agent, and reply.
+
+### Fixed
+- The key-loading snippets no longer let `nak` sign with the machine default key when the key file is missing.
+- Reading and answering DMs no longer asks public relays about both pubkeys. `nak gift wrap` and `nak gift unwrap` do that by default.
+- A DM from a sender who is allowed later is no longer lost.
+
 ## [0.6.0] - 2026-12-22
 
 ### Breaking changes

@@ -45,7 +45,7 @@ nak req --outbox -k 0 -a <pubkey> < /dev/null
 - **Multiple kinds require repeated `-k` flags:** Use `nak req -k 1617 -k 1618`, never `-k 1617,1618`.
 - **`-a` requires a full valid hex or npub:** Never paste a truncated pubkey.
 - **`--jq` is per-event and sees non-JSON lines:** Relay banners and EOSE markers can trigger `expected an object but got: string`. For anything beyond a trivial field lookup, parse lines starting with `{` in Python.
-- **Pagination:** Many `strfry` relays cap a single REQ at 500 events; `--paginate` continues rounds until EOSE. Add `--paginate-interval 2s` for rate-limited relays.
+- **Pagination:** Many `strfry` relays cap a single REQ at 500 events; `--paginate` continues rounds until EOSE. Add `--paginate-interval 2s` for rate-limited relays. It leaves out events dated in the future, even by a few seconds.
 - **Avoid `--stream` for one-shot reads:** It keeps the subscription open indefinitely.
 - **A missing event is not an error:** `nak req` exits 0 when it finds nothing.
 - **Relays can serve stale replaceable events:** query several and take the newest by `created_at`.

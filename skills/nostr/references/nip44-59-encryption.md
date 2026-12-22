@@ -18,9 +18,13 @@ For private drafts, use your own pubkey in both directions. Store only the ciphe
 For [NIP-17 DMs](dms.md), start with an unsigned kind-14 rumor in a private location. Publish only the resulting kind-1059 wrap to the recipient's inbox relays. To receive, fetch wraps tagged with your pubkey and pass each to the unwrap command.
 
 ```sh
-nak gift wrap -p "$RECIPIENT" < rumor.json > wrap.json
+nak gift wrap --use-our-identity-key --use-their-identity-key -p "$RECIPIENT" < rumor.json > wrap.json
 nak gift unwrap < wrap.json
 ```
+
+**Without the two flags, `nak` v0.23.0 asks public relays about both pubkeys.** It looks for separate encryption keys (NIP-4E, kind 10044) on relays such as `purplepag.es`, `relay.primal.net`, `indexer.coracle.social` and `relay.nos.social`, which shows them who is talking to whom. If the recipient has such a key, it also addresses the wrap to that key, where an ordinary client does not look.
+
+`nak gift unwrap` makes the same lookups and has no flag to stop them. It also stops at the first wrap it cannot open. To read DMs, use [`inbox.sh`](identity.md#check-the-inbox), which opens each layer with `nak decrypt` and checks the seal with `nak verify`.
 
 The outer wrap uses an ephemeral sender key. The kind-13 seal uses the real sender's key. Unwrapping returns the unsigned rumor in plaintext. Keep it out of files that automation might upload or commit.
 

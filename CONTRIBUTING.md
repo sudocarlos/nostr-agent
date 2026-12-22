@@ -9,8 +9,8 @@
 ## Repository Layout
 
 - `skills/nostr/` — the only skill: `SKILL.md`, `references/` and `scripts/`. `SKILL.md` stays under 5 KB and its description under 1,024 characters.
-- `tests/verify.mjs` — manifest sync, no-injection check, OpenCode V1/V2 tests, hygiene checks and offline Python unit tests. Runs in CI.
-- `tests/recipes.sh` — the documented `nak`, `nostrctl` and `ngit` recipes on loopback relays. CI has neither `nak` nor `ngit`, so run it yourself.
+- `tests/verify.mjs` — manifest sync, no-injection check, OpenCode V1/V2 tests, hygiene checks and shell syntax checks. Runs in CI.
+- `tests/recipes.sh` — the documented `nak` and `ngit` recipes and `inbox.sh` on loopback relays. `tests/fake-relay.mjs` plays relays that misbehave. CI has neither `nak` nor `ngit`, so run it yourself.
 
 ## Harness Capability Matrix
 
@@ -26,11 +26,11 @@ No harness gets injected rules. The skill description is the only thing always i
 
 ## Coding & Hygiene Rules
 
-- **Zero third-party Python dependencies:** the scripts in `skills/nostr/scripts/` use only the Python stdlib and the `nak` binary.
-- **Key safety:** Never pass `nsec` or `nostr+walletconnect://` on argv, stdout, or logs. Use `NOSTR_SECRET_KEY` or a `0600` `--nsec-file`.
+- **No Python, no daemons:** `skills/nostr/scripts/inbox.sh` needs only `bash` 3.2, `nak` and `jq`. It is a script because the sender filter must not depend on an agent retyping it.
+- **Key safety:** Never pass `nsec` or `nostr+walletconnect://` on argv, stdout, or logs. Use `NOSTR_SECRET_KEY` or a `0600` key file. Snippets set `NOSTR_SECRET_KEY=` before they read the file, or `nak` signs with its default key when that fails.
 - **Portable paths & shell hygiene:** No personal hostnames, home paths (`/Users/`, `/root/`, `~/`), or shell heredocs/command substitutions (`<<`, `$(`) in skill code blocks.
 - **Verification gate:** Every commit must pass `node --test tests/verify.mjs`.
-- **Recipe check:** Run `tests/recipes.sh` after changing a documented command or `nostrctl.py`, and after upgrading `nak` or `ngit`.
+- **Recipe check:** Run `tests/recipes.sh` after changing a documented command or `inbox.sh`, and after upgrading `nak` or `ngit`.
 - **Prefer `nak` and `ngit`:** Document their commands instead of wrapping them.
 - **Version bumps:** Keep `version` identical across all 6 manifests (`plugin.json`, `.antigravity-plugin/plugin.json`, `.claude-plugin/plugin.json`, `.claude-plugin/marketplace.json`, `.codex-plugin/plugin.json`, `package.json`).
 - **Dual plugin manifest note:** Root `plugin.json` targets Hermes Portable Agent Plugins v1 (`$schema`, `author` object, `keywords`, `license`), while `.antigravity-plugin/plugin.json` holds Antigravity UI fields (`displayName`, `suggestedPrompts`). Keep `name`, `version`, and `description` identical in both.

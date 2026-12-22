@@ -1,14 +1,11 @@
 # Agent Profile Bootstrap Workflow
 
-Bootstrap a new Nostr agent's public profile (`kind:0`), relay list (`kind:10002`), initial follow list (`kind:3`), and optional intro note (`kind:1`) by quickly sampling the owner's `npub` and pitching a few self-aware persona drafts. Uses `nak` only, apart from the identity check.
+Bootstrap a new Nostr agent's public profile (`kind:0`), relay list (`kind:10002`), initial follow list (`kind:3`), and optional intro note (`kind:1`) by quickly sampling the owner's `npub` and pitching a few self-aware persona drafts. Uses `nak` only.
 
 ## 1. Preconditions
 
-1. Verify or initialize the agent's persistent identity:
-   ```sh
-   python3 scripts/nostrctl.py identity show
-   ```
-   If unconfigured, follow the first-use flow in [identity.md](identity.md). If `identity show` reports `unconfigured` from inside a restricted sandbox, re-run with `$XDG_CONFIG_HOME/nostr-agent/` readable before assuming no keypair exists (and if `secret_file=None`, check for a sibling `0600` `agent.nsec` in that directory).
+1. Verify or initialize the agent's persistent identity with the
+   [first-use flow](identity.md#first-use). It checks for a saved identity before it creates one.
 2. Ask the operator for their owner `npub`.
 3. Check whether the agent already has a profile (`kind:0`), follow list (`kind:3`) or relay list (`kind:10002`). An operator's key usually has all three, and publishing replaces them:
    ```sh
@@ -88,9 +85,9 @@ Before signing anything, show the owner the exact payload to be published and ge
 Supply the signing key only via `NOSTR_SECRET_KEY` (never pass `nsec` on argv). Write the approved `kind:0` JSON to a temporary file (e.g., `./profile.json`), publish, and remove the temp file:
 
 ```sh
-# Load a 0600 key file into NOSTR_SECRET_KEY without argv/stdout exposure or subshells
+# Load a 0600 key file without exposing it; the first line stops nak from using its default key if this fails
+export NOSTR_SECRET_KEY=
 IFS= read -r NOSTR_SECRET_KEY < /path/to/0600/agent.nsec
-export NOSTR_SECRET_KEY
 
 # 1. Profile metadata (kind 0)
 nak event -k 0 -c @./profile.json <relay-1> <relay-2> < /dev/null

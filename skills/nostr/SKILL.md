@@ -1,7 +1,7 @@
 ---
 name: nostr
 version: 1.0.0
-description: Use for any Nostr task. Covers keys and identity (npub, nsec, bunker), signing and publishing events, relays, profiles, NIP and event-kind lookup, direct messages, NIP-05, encryption, zaps and wallet connect (NWC), Blossom uploads, Nostr git repos, issues and pull requests (ngit, NIP-34, GRASP), finding existing Nostr projects, watching for mentions, and building or reviewing Nostr clients, relays or Go code. Load it before you touch a Nostr key, sign, publish or handle a payment, because it holds the safety rules.
+description: Use for any Nostr task. Covers keys and identity (npub, nsec, bunker), signing and publishing events, relays, profiles, NIP and event-kind lookup, direct messages, NIP-05, encryption, zaps and wallet connect (NWC), Blossom uploads, Nostr git repos, issues and pull requests (ngit, NIP-34, GRASP), finding existing Nostr projects, checking mentions and DMs, and building or reviewing Nostr clients, relays or Go code. Load it before you touch a Nostr key, sign, publish or handle a payment, because it holds the safety rules.
 author: sudocarlos
 license: MIT
 tags: "nostr, nips, relays, keys, security, dms, zaps, blossom, git, ngit, nak"
@@ -64,7 +64,7 @@ Read the one file that fits the task.
 
 | Task | File |
 |---|---|
-| Agent keys, `ngit` login, watching and replying | [identity.md](references/identity.md) |
+| Agent keys, `ngit` login, checking the inbox and replying | [identity.md](references/identity.md) |
 | `nak` recipes and traps | [nak.md](references/nak.md) |
 | Rehearse on local relays with a throwaway key | [local-testing.md](references/local-testing.md) |
 | Set up an agent's public profile | [profile-bootstrap.md](references/profile-bootstrap.md) |

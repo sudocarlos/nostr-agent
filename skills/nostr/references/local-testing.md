@@ -19,8 +19,8 @@ Keep `< /dev/null`: with an open stdin pipe, `nak serve` never listens. Events l
 ```sh
 umask 077
 nak key generate < /dev/null > test.key
+export NOSTR_SECRET_KEY=
 IFS= read -r NOSTR_SECRET_KEY < test.key
-export NOSTR_SECRET_KEY
 ```
 
 ## What to rehearse
