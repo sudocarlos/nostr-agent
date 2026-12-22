@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-22
+
 ### Breaking changes
 - Removed `nostrctl.py` and `on_event_conversation.py`, and with them live watching, `--on-event` callbacks and conversations started from a message. Check the inbox when asked or from a scheduled task instead, as [identity.md](skills/nostr/references/identity.md) shows. A saved identity keeps working; `watch-seen.json` is no longer read, so the first check can show older messages again.
 - Python is no longer needed. Checking the inbox needs `jq`.
