@@ -15,7 +15,7 @@ For private drafts, use your own pubkey in both directions. Store only the ciphe
 
 ## Wrap and unwrap with NIP-59
 
-For [NIP-17 DMs](../../nostr-dms/SKILL.md), start with an unsigned kind-14 rumor in a private location. Publish only the resulting kind-1059 wrap to the recipient's inbox relays. To receive, fetch wraps tagged with your pubkey and pass each to the unwrap command.
+For [NIP-17 DMs](dms.md), start with an unsigned kind-14 rumor in a private location. Publish only the resulting kind-1059 wrap to the recipient's inbox relays. To receive, fetch wraps tagged with your pubkey and pass each to the unwrap command.
 
 ```sh
 nak gift wrap -p "$RECIPIENT" < rumor.json > wrap.json

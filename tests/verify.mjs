@@ -129,15 +129,12 @@ test("SessionStart hook emits Antigravity JSON and Claude Code / Codex hookSpeci
   assert.notEqual(invalid.status, 0, "invalid harness argument must fail");
 });
 
-test("OpenCode V1 and V2 entrypoints load 5 skills and gate rule injection on child sessions", async () => {
+test("OpenCode V1 and V2 entrypoints load one skill and gate rule injection on child sessions", async () => {
   const { default: plugin } = await import("../index.js");
   const { loadSkills, loadRules } = await import("../.opencode/plugins/nostr-agent.js");
 
   const skills = loadSkills();
-  assert.deepEqual(
-    skills.map((s) => s.id),
-    ["ngitscout", "nostr", "nostr-dms", "nostr-git", "nostr-security"],
-  );
+  assert.deepEqual(skills.map((s) => s.id), ["nostr"]);
   const expectedRules = `${readText("rules/AGENTS.md").trim()}\n\n${readText("harnesses/opencode/AGENTS.md").trim()}`;
   assert.equal(loadRules(), expectedRules);
 
@@ -160,8 +157,8 @@ test("OpenCode V1 and V2 entrypoints load 5 skills and gate rule injection on ch
     },
   });
 
-  assert.equal(registeredSkills.length, 5);
-  assert.equal(registeredCommands.length, 5);
+  assert.equal(registeredSkills.length, 1);
+  assert.equal(registeredCommands.length, 1);
   assert.ok(v2Hooks.has("context") && v2Hooks.has("compaction"));
 
   const rootEvent = { sessionID: "root-1", system: [] };
@@ -186,7 +183,7 @@ test("OpenCode V1 and V2 entrypoints load 5 skills and gate rule injection on ch
   const config = {};
   await v1.config(config);
   assert.equal(config.skills.paths.length, 1);
-  assert.equal(Object.keys(config.command).length, 5);
+  assert.equal(Object.keys(config.command).length, 1);
 
   const v1RootOut = { system: ["base system prompt"] };
   await v1["experimental.chat.system.transform"]({ sessionID: "root-1" }, v1RootOut);
@@ -203,12 +200,19 @@ test("rules/AGENTS.md is harness-neutral and skills/harnesses pass strict hygien
     assert.equal(core.includes(leak), false, `rules/AGENTS.md must not mention ${leak}`);
   }
 
-  // Shared ngit-crawl-relays.txt must stay byte-identical across nostr and ngitscout
-  assert.equal(
-    readText("skills/nostr/references/ngit-crawl-relays.txt"),
-    readText("skills/ngitscout/references/ngit-crawl-relays.txt"),
-    "ngit-crawl-relays.txt drifted between nostr and ngitscout",
-  );
+  // SKILL.md loads whole and its description is always in context, so both stay small
+  const skillText = readText("skills/nostr/SKILL.md");
+  assert.ok(Buffer.byteLength(skillText) <= 5 * 1024, "skills/nostr/SKILL.md exceeds 5 KB");
+  const description = skillText.match(/^description:\s*(.+)$/m)?.[1] ?? "";
+  assert.ok(description.length > 0 && description.length <= 1024, "skill description must be 1-1024 characters");
+
+  for (const file of walkFiles(path.join(rootDir, "skills")).filter((f) => f.endsWith(".md"))) {
+    for (const [, target] of fs.readFileSync(file, "utf8").matchAll(/\]\(([^)\s]+)\)/g)) {
+      if (/^([a-z]+:|#)/i.test(target)) continue;
+      const linked = path.resolve(path.dirname(file), target.split("#")[0]);
+      assert.ok(fs.existsSync(linked), `${path.relative(rootDir, file)} has a broken link: ${target}`);
+    }
+  }
 
   // Every skill folder must have a SKILL.md whose frontmatter name matches its directory
   for (const entry of fs.readdirSync(path.join(rootDir, "skills"), { withFileTypes: true })) {
@@ -298,103 +302,15 @@ test("rules/AGENTS.md is harness-neutral and skills/harnesses pass strict hygien
   }
 });
 
-test("ngitscout.py and nostrctl.py pass AST and offline unit checks", () => {
+test("nostrctl.py passes AST and offline unit checks", () => {
   const pyUnitScript = `
-import contextlib, datetime, hashlib, io, json, os, stat, sys, tempfile
+import contextlib, io, json, os, sys, tempfile
 
 sys.path.insert(0, sys.argv[1])
-sys.path.insert(0, sys.argv[2])
-import _nak_bootstrap
-import ngitscout
 import nostrctl
-
-# --- ngitscout checks ---
-assert ngitscout.forge_score(0, 0, 0) == 0.0
-fixed_today = datetime.date(2026, 12, 16)
-assert ngitscout.forge_score(1, 0, 0, updated="2026-10-01", today=fixed_today) == 12.0
-assert ngitscout.forge_score(1, 0, 0, updated="2026-10-01", archived=True, today=fixed_today) == 7.0
-assert ngitscout.normalize_repo("https://github.com/octocat/hello-world.git") == "octocat/hello-world"
 
 fiatjaf_hex = "3bf0c63fcb93463407af97a5e5ee64fa883d107ef9e558472c4eb9aaaefa459d"
 fiatjaf_npub = "npub180cvv07tjdrrgpa0j7j7tmnyl2yr6yr7l8j4s3evf6u64th6gkwsyjh6w6"
-assert ngitscout.npub_short(fiatjaf_hex, 60) == fiatjaf_npub
-assert ngitscout.npub_short(fiatjaf_hex, 12) == fiatjaf_npub[:17] + "…"
-
-from unittest.mock import patch
-from pathlib import Path
-
-def fixture(name):
-    return json.dumps(dict(pubkey=fiatjaf_hex, name="nostr-" + name)).encode()
-
-files = {"repos.jsonl": fixture("repo"), "fresh.jsonl": fixture("base")}
-pins = {name: hashlib.sha256(data).hexdigest() for name, data in files.items()}
-with tempfile.TemporaryDirectory() as tmpdir, patch.dict(os.environ, XDG_CACHE_HOME=tmpdir), patch.object(ngitscout, "BASELINE_SHA256", pins), patch.object(ngitscout, "http_get") as get:
-    cache = Path(tmpdir) / "ngitscout"
-    cache.mkdir()
-    fresh = cache / "fresh.jsonl"
-    fresh.write_bytes(fixture("live"))
-    get.side_effect = lambda url: files[url.rsplit("/", 1)[1]]
-    rows, loaded = ngitscout.search_nostr(["nostr"])
-    assert loaded == 3 and get.call_count == 2
-    assert {row["name"] for row in rows} == {"nostr-live", "nostr-repo", "nostr-base"}
-    assert fresh.read_bytes() == fixture("live")
-
-    # A warm cache needs no network. Truncation must point to --limit.
-    out, err = io.StringIO(), io.StringIO()
-    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
-        ngitscout.main(["nostr", "nostr", "-n", "2"])
-    assert "--limit" in err.getvalue() and "--max-rows" not in err.getvalue()
-    assert get.call_count == 2
-
-    target = cache / "baseline" / "repos.jsonl"
-    target.unlink()
-    get.side_effect = None
-    get.return_value = fixture("bad")
-    with contextlib.redirect_stderr(io.StringIO()) as err:
-        assert ngitscout.search_nostr(["nostr"])[1] == 2
-    assert "SHA-256 mismatch" in err.getvalue() and not target.exists()
-
-    get.side_effect = OSError("offline")
-    with contextlib.redirect_stderr(io.StringIO()) as err:
-        assert ngitscout.search_nostr(["nostr"])[1] == 2
-        fresh.unlink()
-        (cache / "baseline" / "fresh.jsonl").write_bytes(fixture("corrupt"))
-        assert ngitscout.search_nostr(["nostr"]) == ([], 0)
-    assert "offline" in err.getvalue()
-
-# _nak_bootstrap checksum loading and non-Linux guard
-sums = _nak_bootstrap._load_checksums(os.path.join(ngitscout.SKILL_DIR, "scripts", "nak-checksums.txt"))
-assert len(sums) >= 2 and all(len(v) == 64 for v in sums.values())
-
-out = io.StringIO()
-try:
-    with contextlib.redirect_stdout(out):
-        ngitscout.main(["--version"])
-    raise AssertionError("expected SystemExit for --version")
-except SystemExit as exc:
-    assert exc.code == 0
-    assert out.getvalue().strip() == f"ngitscout {ngitscout.VERSION}"
-
-for help_argv in (["--help"], ["search", "--help"], ["nostr", "--help"], ["fresh", "--help"], ["peek", "--help"], ["tree", "--help"]):
-    out = io.StringIO()
-    try:
-        with contextlib.redirect_stdout(out):
-            ngitscout.main(help_argv)
-        raise AssertionError(f"expected SystemExit for {help_argv}")
-    except SystemExit as exc:
-        assert exc.code == 0
-        assert "Examples:" in out.getvalue()
-        if help_argv == ["--help"]:
-            assert "Environment:" in out.getvalue()
-
-for bad_argv in (["search", "   "], ["nostr", ""], ["search", "relay", "-n", "0"], ["peek", "octocat/hello-world", "README.md", "--max", "0"]):
-    err = io.StringIO()
-    try:
-        with contextlib.redirect_stderr(err):
-            ngitscout.main(bad_argv)
-        raise AssertionError(f"expected SystemExit for {bad_argv}")
-    except SystemExit as exc:
-        assert exc.code == 2
 
 # --- nostrctl checks ---
 assert nostrctl.hex_to_npub(fiatjaf_hex) == fiatjaf_npub
@@ -832,7 +748,6 @@ finally:
       "-B",
       "-c",
       pyUnitScript,
-      path.join(rootDir, "skills/ngitscout/scripts"),
       path.join(rootDir, "skills/nostr/scripts"),
     ],
     { encoding: "utf8" },

@@ -57,4 +57,4 @@ Every old hook **slice** is now a **single function** — compose or wrap before
 ## Pool & Blossom API changes
 
 - `NewPool()` takes no options: set `pool.RelayOptions = RelayOptions{...}` and call `pool.StartPenaltyBox()`. `FetchMany` / `SubscribeMany` take a trailing `SubscriptionOptions{}` struct.
-- Blossom hooks are single functions (`StoreBlob`, `LoadBlob` -> `(io.ReadSeeker, *url.URL, error)`, `DeleteBlob`, `ReceiveReport`). `BlobIndex` adds `Delete(sha256, pubkey)`, `ListAllBlobs`, `OwnersForBlob`, and `List` returns `iter.Seq`. See `references/blossom-security.md` for `/mirror` SSRF hardening details.
+- Blossom hooks are single functions (`StoreBlob`, `LoadBlob` -> `(io.ReadSeeker, *url.URL, error)`, `DeleteBlob`, `ReceiveReport`). `BlobIndex` adds `Delete(sha256, pubkey)`, `ListAllBlobs`, `OwnersForBlob`, and `List` returns `iter.Seq`. See [blossom-security.md](blossom-security.md) for `/mirror` SSRF hardening details.

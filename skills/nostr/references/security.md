@@ -1,20 +1,6 @@
----
-name: nostr-security
-version: 1.0.0
-description: Security rules for Nostr client UIs, admin panels, and trust-sensitive relay queries. Use when building or reviewing any UI that renders untrusted Nostr events/profiles/tags or queries admin, owner, or addressable events.
-author: sudocarlos
-license: MIT
-tags: "nostr, security, xss, csp, nip46, nip07, auth"
-related_skills: "nostr, nostr-git, nostr-dms"
----
-
 # Nostr Client & UI Security
 
 *Adapted from [ikaros](https://git.shakespeare.diy/npub1q3sle0kvfsehgsuexttt3ugjd8xdklxfwwkh559wxckmzddywnws6cd26p/ikaros.git) `nostr-security` (MIT).*
-
-## When to use
-
-Load when building, refactoring, or reviewing any web UI, admin panel, widget, or client that renders untrusted Nostr event data (kind-0 profiles, `petname`, `nip05`, `picture`, tags, `content`, relay responses) or executes trust-sensitive relay queries.
 
 ## Threat model
 
