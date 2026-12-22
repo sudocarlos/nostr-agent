@@ -16,6 +16,7 @@ import sys
 import urllib.error
 import urllib.parse
 import urllib.request
+from datetime import datetime, timezone
 
 VERSION = "0.1.0"
 
@@ -23,6 +24,13 @@ VERSION = "0.1.0"
 def _err(msg, code=1):
     print(f"[on_event_conversation: {msg}]", file=sys.stderr)
     sys.exit(code)
+
+
+def _sent(ev):
+    try:
+        return datetime.fromtimestamp(int(ev["created_at"]), timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
+    except (KeyError, TypeError, ValueError, OverflowError, OSError):
+        return "unknown time"
 
 
 def build_prompt(ev):
@@ -48,6 +56,8 @@ def build_prompt(ev):
         reply_cmd_parts += ["--reply-to", str(hint["reply_to"])]
     if hint.get("root_id"):
         reply_cmd_parts += ["--root", str(hint["root_id"])]
+    if hint.get("nsec_file"):
+        reply_cmd_parts += ["--nsec-file", str(hint["nsec_file"])]
     for r in relay_list:
         reply_cmd_parts += ["--relay", r]
     reply_cmd_parts += ["--message", "-"]
@@ -57,6 +67,7 @@ def build_prompt(ev):
     lines = [
         f"Inbound Nostr {ev_type} from {trust} ({sender}).",
         f"Event ID: {ev.get('id', '')}",
+        f"Sent: {_sent(ev)} (messages can arrive out of order)",
         f"Trust tier: {trust}",
         f"Reply mode: {mode} -> {to_pub} via {relays_str}",
         "",
@@ -76,7 +87,7 @@ def build_prompt(ev):
         for item in thread_ctx:
             who = (item.get("npub") or item.get("pubkey") or "unknown")[:16]
             text = str(item.get("content", "")).replace("\n", " ").strip()
-            lines.append(f"- [{who}] {text}")
+            lines.append(f"- [{_sent(item)}] [{who}] {text}")
     lines += [
         "",
         "Message content:",

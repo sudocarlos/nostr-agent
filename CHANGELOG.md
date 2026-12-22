@@ -38,6 +38,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `nostrctl watch` looks for a sender's DM relay list on the general relays too. Replies could go to the agent's own inbox relay.
 - A running `nostrctl watch` reconnects every 10 minutes, so it hears relays again that were down.
 - A first `nostrctl watch` stops when it cannot read the waiting DMs. It passed them on as new later.
+- `nostrctl watch --ack-on-success` keeps rate-limited messages unseen. It dropped them.
+- With `nostrctl watch --nsec-file`, the reply command names the same key file. Another identity could sign the reply.
+- Agent prompts show when each message was sent, and a retried DM is no longer in its own history.
 - `nostrctl reply --mode note` rejects event IDs that are not hex.
 
 ## [0.5.0] - 2026-12-22

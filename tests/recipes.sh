@@ -120,6 +120,9 @@ nostrctl_recipes() (
   same "watch skips a DM it has seen" "$(ctl watch --once --kinds dms --relay "$A" 2>/dev/null)" ""
   for i in 1 2 3 4 5 6 7 8 9 10 11 12; do NOSTR_SECRET_KEY=$OPKEY nak event -k 1 -c "note $i" -p "$AGENT" "$A" < /dev/null >/dev/null 2>&1; done
   same "a poll without a rate limit gets every waiting mention" "$(ctl watch --once --backfill --rate-limit 0 --kinds notes --relay "$A" 2>/dev/null | grep -c '^{')" 12
+  ctl watch --once --backfill --ack-on-success --on-event false --kinds notes --relay "$A" --state-file "$PWD/ack.json" >/dev/null 2>&1
+  same "failed messages over the rate limit stay unseen" "$(ctl watch --once --backfill --rate-limit 0 --kinds notes --relay "$A" --state-file "$PWD/ack.json" 2>/dev/null | grep -c '^{')" 12
+  same "the reply hint names the key file" "$(ctl watch --once --backfill --kinds dms --nsec-file "$XDG_CONFIG_HOME/nostr-agent/agent.nsec" --relay "$A" --state-file "$PWD/hint.json" 2>/dev/null | jq -r .reply_hint.nsec_file)" "$XDG_CONFIG_HOME/nostr-agent/agent.nsec"
   printf '%s' "it's \`pong\`" > reply.txt
   check "reply from a file" python3 -B "$CTL" reply --mode nip17 --to "$OP" --relay "$A" --message - < reply.txt
   same "operator can read the reply" "$(req -k 1059 -p "$OP" "$A" | NOSTR_SECRET_KEY=$OPKEY nak gift unwrap 2>/dev/null | jq -r .content)" "it's \`pong\`"
@@ -150,9 +153,17 @@ nostrctl_recipes() (
   for _ in $(seq 20); do [ -s late.out ] && break; sleep 1; done
   kill "$WATCH"; wait "$WATCH" 2>/dev/null
   same "a live watch finds a relay that was down" "$(jq -r .content late.out)" "late relay"
+  # Two DMs that fail on every try: the context never holds the message itself
+  NOSTR_SECRET_KEY=$OPKEY ctl reply --mode nip17 --to "$AGENT" --relay "$A" --message second >/dev/null 2>&1
+  printf '#!/bin/sh\njq -c "[.content, [.thread_context[].content]]" >> "%s/tries.out"\nexit 1\n' "$PWD" > fail.sh; chmod 700 fail.sh
+  python3 -B -c 'import sys; sys.path.insert(0, sys.argv.pop(1)); import nostrctl; nostrctl.RECONNECT_SECONDS = 1; nostrctl.main()' "$(dirname "$CTL")" \
+    watch --backfill --ack-on-success --on-event "$PWD/fail.sh" --kinds dms --relay "$A" --dm-relay "$A" --state-file "$PWD/tries.json" < /dev/null >/dev/null 2>&1 & WATCH=$!
+  for _ in $(seq 20); do [ "$(grep -c . tries.out 2>/dev/null)" -ge 4 ] 2>/dev/null && break; sleep 1; done
+  kill "$WATCH"; wait "$WATCH" 2>/dev/null
+  same "a retried DM is not in its own history" "$(tail -n +3 tries.out | head -2 | sort)" "$(printf '%s\n' '["ping",["second"]]' '["second",["ping"]]')"
   refuse "watch does not start when the relay lookup fails" ctl watch --once --kinds dms --relay ws://127.0.0.1:1
   NOSTR_SECRET_KEY=$AGENTKEY nak event --auth -k 10050 -t relay="$A" "$INBOX" < /dev/null >/dev/null 2>&1
-  same "the relay lookup logs in too" "$(ctl watch --once --backfill --kinds dms --relay "$INBOX" --state-file "$PWD/lookup.json" 2>/dev/null | jq -r .content)" ping
+  same "the relay lookup logs in too" "$(ctl watch --once --backfill --kinds dms --relay "$INBOX" --state-file "$PWD/lookup.json" 2>/dev/null | jq -r .content | grep -x ping)" ping
   same "a live watch logs in to the inbox relay" "$(jq -r .content live.out)" locked
   exit "$FAILED"
 )

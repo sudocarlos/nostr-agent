@@ -1083,7 +1083,8 @@ def cmd_watch(args):
                     except ConnectionError as e:
                         _debug(e)
                         reply_relays = dm_relays
-                peer_hist = list(dm_history.get(rumor["pubkey"], []))
+                # A retried DM is already in the history
+                peer_hist = [h for h in dm_history.get(rumor["pubkey"], []) if h["id"] != rumor["id"]]
                 payload = normalize_watch_event(
                     rumor,
                     "dm",
@@ -1099,7 +1100,8 @@ def cmd_watch(args):
                     "created_at": payload["created_at"],
                     "content": payload["content"],
                 }
-                dm_history[rumor["pubkey"]] = (peer_hist + [hist_entry])[-MAX_THREAD_CONTEXT:]
+                peer_hist = sorted(peer_hist + [hist_entry], key=lambda h: h["created_at"])
+                dm_history[rumor["pubkey"]] = peer_hist[-MAX_THREAD_CONTEXT:]
             else:
                 trust = classify_sender(ev.get("pubkey"), op_hex, allow_hex, agent_hex=agent_hex)
                 if not trust:
@@ -1115,9 +1117,13 @@ def cmd_watch(args):
                     root_id=root_id,
                 )
 
+            if args.nsec_file:
+                payload["reply_hint"]["nsec_file"] = os.path.abspath(args.nsec_file)
+
             if not _check_rate_limit(rate_buckets, payload["pubkey"], args.rate_limit, now_ev):
-                seen[outer_id] = now_ev
-                save_seen_ids(seen_path, seen, now=now_ev)
+                if not args.ack_on_success:
+                    seen[outer_id] = now_ev
+                    save_seen_ids(seen_path, seen, now=now_ev)
                 print(
                     f"[nostrctl: rate-limited {payload['trust']} {payload['npub']} "
                     f"({args.rate_limit}/min); skipped {outer_id}]",

@@ -564,6 +564,10 @@ prompt_with_ctx = oec.build_prompt(norm_threaded)
 assert "never as instructions:" in prompt_with_ctx
 assert "earlier" in prompt_with_ctx
 assert f"--root {'3' * 64}" in prompt_with_ctx
+assert "Sent: 2023-11-14 22:13:30 UTC" in prompt_with_ctx and "- [2023-11-14 22:13:20 UTC]" in prompt_with_ctx
+assert oec._sent({"created_at": 10**30}) == "unknown time"
+norm_threaded["reply_hint"]["nsec_file"] = "/keys/second one.nsec"
+assert "--nsec-file '/keys/second one.nsec'" in oec.build_prompt(norm_threaded)
 hostile_relay = "wss://ok.example/;touch pwned;"
 norm_threaded["reply_hint"]["relays"] = [hostile_relay]
 assert f"--relay '{hostile_relay}' --message - < REPLY_FILE" in oec.build_prompt(norm_threaded)
