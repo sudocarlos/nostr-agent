@@ -29,6 +29,8 @@ It covers:
   npx -y @nostrbook/mcp@latest
   ```
 
+The inbox check is a best effort: it can miss messages without a warning, and remote signers were tested with `nak bunker` only. See its [known limits](skills/nostr/references/identity.md#known-limits).
+
 Reading needs no key. Before the first signature, the agent asks whether to generate a key, use one of yours, or use a remote signer. It saves the choice in `$XDG_CONFIG_HOME/nostr-agent/`.
 
 ## Installation
