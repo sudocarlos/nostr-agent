@@ -99,13 +99,15 @@ jq -nRc --slurpfile trust "$tmp/trust.json" '
 
 # ---- fetch ----
 
-# fetch <relay> <nak req flags>: prints events, and warns when the relay did not serve them all
+# fetch <relay> <nak req flags>: prints events, and warns when the relay did not serve them all.
+# Returns 4 when --force-pre-auth finds no login challenge.
+# shortcut: nak v0.23.0 hides a connection that drops halfway, so detect it here once nak reports it
 fetch() {
-  local relay=$1 start=$SECONDS status
+  local relay=$1 start=$SECONDS status reason
   shift
   limited nak req --auth "$@" "$relay" < /dev/null > "$tmp/got" 2> "$tmp/err"
   status=$?
-  grep '^{' "$tmp/got"
+  grep -q "no challenge, can't AUTH" "$tmp/err" && return 4
   if [ "$status" != 0 ] || grep -q 'CLOSED:\|auth failed' "$tmp/err"; then
     read -r reason < <(last_error)
     warn "$relay failed: ${reason:-exit $status}"
@@ -113,14 +115,37 @@ fetch() {
     # nak stops waiting after 7 seconds and still exits 0
     warn "$relay was too slow, so messages may be missing"
   fi
+  grep '^{' "$tmp/got" > "$tmp/events" || return 0
+  # nak req does not check the ID, so a relay could repeat a handled message under a new one
+  if nak verify < "$tmp/events" > /dev/null 2>&1; then cat "$tmp/events"; else warn "$relay sent invalid events, so all of its answer was dropped"; fi
 }
 
-read -r since dm_since < <(jq -nr --arg days "$days" '(now | floor) - ($days | tonumber) * 86400 | "\(.) \(. - 172800)"')
+# fetch_wraps <relay>
+fetch_wraps() {
+  local relay=$1 before=$until next round login=--force-pre-auth
+  for round in {1..20}; do
+    # Some relays leave out DMs before a login instead of asking for one
+    fetch "$relay" "$login" --paginate -k 1059 -p "$me" -s "$dm_since" -u "$before" > "$tmp/page"
+    if [ $? = 4 ]; then
+      login=--force-pre-auth=false
+      fetch "$relay" "$login" --paginate -k 1059 -p "$me" -s "$dm_since" -u "$before" > "$tmp/page"
+    fi
+    [ -s "$tmp/page" ] || return 0
+    cat "$tmp/page"
+    # nak stops paging at a full page with a single date, so ask again for what is older
+    read -r next < <(jq -s 'min_by(.created_at).created_at - 1' "$tmp/page")
+    [ "$next" -lt "$before" ] || return 0
+    before=$next
+  done
+  warn "$relay has too many messages; not all were read"
+}
+
+# --paginate leaves out events dated in the future unless -u allows them, and senders' clocks can be fast
+read -r since dm_since until < <(jq -nr --arg days "$days" '(now | floor) as $now | ($now - ($days | tonumber) * 86400) as $since | "\($since) \($since - 172800) \($now + 900)"')
 : > "$tmp/lists"; : > "$tmp/notes"; : > "$tmp/wraps"
 for relay in "${relays[@]}"; do
-  # Without --paginate, which leaves out events dated slightly in the future
   fetch "$relay" -k 10050 -a "$me" >> "$tmp/lists"
-  fetch "$relay" --paginate -k 1 -p "$me" "${authors[@]}" -s "$since" >> "$tmp/notes"
+  fetch "$relay" --paginate -k 1 -p "$me" "${authors[@]}" -s "$since" -u "$until" >> "$tmp/notes"
 done
 inbox=()
 while IFS= read -r relay; do inbox+=("$relay"); done < <(jq -rs --arg me "$me" '
@@ -128,7 +153,7 @@ while IFS= read -r relay; do inbox+=("$relay"); done < <(jq -rs --arg me "$me" '
   | [.tags[] | select(.[0] == "relay") | .[1] | strings | select(test("^wss?://[^\\s]+$"))] | unique[]' "$tmp/lists")
 [ ${#inbox[@]} -gt 0 ] || inbox=("${relays[@]}")
 # Senders may date a gift wrap up to two days back (NIP-59)
-for relay in "${inbox[@]}"; do fetch "$relay" --paginate -k 1059 -p "$me" -s "$dm_since" >> "$tmp/wraps"; done
+for relay in "${inbox[@]}"; do fetch_wraps "$relay" >> "$tmp/wraps"; done
 
 # ---- sort out ----
 
@@ -152,7 +177,9 @@ open() {
   if [ "$bunker" = 1 ]; then limited nak decrypt -p "$1" < "$tmp/cipher" 2> "$tmp/err"
   else nak decrypt -p "$1" < "$tmp/cipher" 2> "$tmp/err"; fi
 }
-# signer_failed <status> <event id>: a remote signer can fail on a good wrap, so the wrap stays unseen
+# A remote signer that answers with an error is alive; without an answer the wrap may be good, so it stays unseen
+answered() { [ "$bunker" = 0 ] || grep -q 'response error:' "$tmp/err"; }
+# signer_failed <status> <event id>
 signer_failed() {
   local reason
   read -r reason < <(last_error)
@@ -167,8 +194,11 @@ while IFS= read -r line <&3; do
   # `nak gift unwrap` would ask public relays about the agent and the sender
   open "$peer" "$tmp/wrap" > "$tmp/seal"; status=$?
   if [ "$status" != 0 ]; then
-    if [ "$bunker" = 1 ]; then signer_failed "$status" "$id"; [ "$status" = 137 ] && break; continue; fi
-    show "" unreadable "cannot be decrypted"; ignore ""; continue
+    if ! answered; then signer_failed "$status" "$id"; [ "$status" = 137 ] && break; continue; fi
+    show "" unreadable "cannot be decrypted"
+    # A signer can also refuse a good wrap, so the agent decides about that one
+    [ "$bunker" = 1 ] || ignore ""
+    continue
   fi
   # The seal's signature is the only proof of who sent the message. The sender wrote this text, so
   # rewrite it as one plain object: nak then verifies exactly what jq reads below
@@ -181,7 +211,7 @@ while IFS= read -r line <&3; do
   if [ "$from" = "$me" ]; then ignore "$from"; continue; fi
   if [ "$trust" = stranger ]; then show "$from" stranger "not on the allowlist"; ignore "$from"; continue; fi
   open "$from" "$tmp/seal.json" > "$tmp/rumor"; status=$?
-  if [ "$status" != 0 ] && [ "$bunker" = 1 ]; then signer_failed "$status" "$id"; [ "$status" = 137 ] && break; continue; fi
+  if [ "$status" != 0 ] && ! answered; then signer_failed "$status" "$id"; [ "$status" = 137 ] && break; continue; fi
   if [ "$status" != 0 ] || ! jq -es 'length == 1 and (.[0].content | type == "string")' "$tmp/rumor" > /dev/null 2>&1; then
     show "$from" "$trust" "cannot be decrypted; the sender may use a separate encryption key (NIP-4E)"; continue
   fi

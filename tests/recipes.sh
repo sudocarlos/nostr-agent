@@ -12,7 +12,8 @@ for tool in nak ngit git-remote-nostr jq curl node; do
   command -v "$tool" >/dev/null || { echo "missing tool: $tool" >&2; exit 2; }
 done
 
-SKILL=$(cd "$(dirname "$0")/../skills/nostr" && pwd)
+TESTS=$(cd "$(dirname "$0")" && pwd)
+SKILL=$TESTS/../skills/nostr
 BASE_PORT=${RECIPES_PORT:-10910}
 work=$(mktemp -d) || exit 2
 trap 'rm -rf "$work"' EXIT
@@ -180,9 +181,23 @@ inbox_recipes() (
   jq -c '{id, status: "read"}' inbox.jsonl >> "$HISTORY"
 
   same "a dead relay does not hide the others" "$(dm op.key "still here" "$A"; inbox --relay "$A" --relay ws://127.0.0.1:1 2>/dev/null | jq -r .content; echo "${PIPESTATUS[0]}")" "$(printf 'still here\n1')"
-  node -e 'const s = require("http").createServer().on("upgrade", (r, c) => { const k = require("crypto").createHash("sha1").update(r.headers["sec-websocket-key"] + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").digest("base64"); c.on("error", () => {}); c.write("HTTP/1.1 101 x\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: " + k + "\r\n\r\n"); }).listen(+process.argv[1], "127.0.0.1")' "$((BASE_PORT + 7))" & pids+=($!)
-  inbox --relay "ws://127.0.0.1:$((BASE_PORT + 7))" > /dev/null 2> silent.err; CODE=$?
-  same "a relay that never answers is reported" "$CODE $(grep -c 'too slow' silent.err)" "1 3"
+  # fake <port offset> <events file> <mode>
+  fake() { node "$TESTS/fake-relay.mjs" "$((BASE_PORT + $1))" "$2" "$3" < /dev/null & pids+=($!); curl -s -o /dev/null --retry 20 --retry-delay 1 --retry-connrefused "http://127.0.0.1:$((BASE_PORT + $1))/"; }
+  req -k 1059 -p "$AGENT" "$A" | jq -c . > wraps.jsonl
+  cp "$HISTORY" history.bak; : > "$HISTORY"
+  fake 7 wraps.jsonl silent; fake 8 wraps.jsonl hide; fake 9 capped.jsonl cap; fake 10 false.jsonl cap
+  inbox --relay "ws://127.0.0.1:$((BASE_PORT + 7))" > /dev/null 2> silent.err & SILENT=$!
+  same "a relay that hides DMs before login is logged in to" "$(inbox --relay "ws://127.0.0.1:$((BASE_PORT + 8))" 2>/dev/null | jq -r 'select(.content == "still here").id' | tee still.id | grep -c .)" 1
+  # Three junk wraps with one date fill a page of three, in front of an older DM
+  : > "$HISTORY"
+  grep -f still.id wraps.jsonl > capped.jsonl
+  newkey junk.key; jq -nc --arg to "$AGENT" --argjson now "$NOW" 'range(3) | {kind: 1059, created_at: $now, tags: [["p", $to]], content: "junk \(.)"}' | as junk.key nak event 2>/dev/null >> capped.jsonl
+  same "junk does not hide an older DM" "$(inbox --relay "ws://127.0.0.1:$((BASE_PORT + 9))" 2>/dev/null | jq -r '.trust' | sort | uniq -c | tr -s ' ' | tr '\n' ',')" " 1 operator, 3 unreadable,"
+  as op.key nak event -k 1 -c replay -p "$AGENT" < /dev/null 2>/dev/null | jq -c '.id = ("a" * 64)' > false.jsonl
+  same "an event with a false ID is dropped" "$(inbox --relay "ws://127.0.0.1:$((BASE_PORT + 10))" 2>/dev/null; echo $?)" 1
+  wait "$SILENT"; CODE=$?
+  same "a relay that never answers is reported" "$CODE $(grep -c 'too slow\|failed' silent.err)" "1 3"
+  cat history.bak > "$HISTORY"; jq -c '{id, status: "read"}' wraps.jsonl >> "$HISTORY"
 
   # The agent's inbox relay asks for a login
   as "$AGENTKEY" doc 'nak event -k 10050' "s#<relay-1>#$INBOX#g; s#-t relay=<relay-2>##; s#<relay-2> wss://.* wss://[^ ]*#$A#" >/dev/null 2>&1
@@ -201,7 +216,8 @@ inbox_recipes() (
   echo "bunker://$AGENT?relay=ws%3A%2F%2F127.0.0.1%3A$((BASE_PORT + 3))&secret=hunter2" > op.uri
   rm "$DIR/identity.json"
   check "save a remote signer" doc 'mode: "bunker"' "s#/path/to/0600/bunker.uri#$PWD/op.uri#; s/<agent-npub>/$(nak encode npub "$AGENT" < /dev/null)/; s/<operator-hex>/$OP/"
-  same "a check works with a remote signer" "$(inbox --relay "$A" 2>bunker.err | jq -r .content)" locked
+  as op.key nak event --auth -k 1059 -c junk -p "$AGENT" "$INBOX" < /dev/null >/dev/null 2>&1
+  same "a check works with a remote signer, also with junk" "$(inbox --relay "$A" 2>bunker.err | jq -rs 'map(.content // .trust) | sort | join(" ")'; echo "${PIPESTATUS[0]}")" "$(printf 'locked unreadable\n0')"
   kill "$BUNKER"; wait "$BUNKER" 2>/dev/null
   LINES_BEFORE=$(wc -l < "$HISTORY")
   # On the open relay the DM arrives, and only the signer is missing; the login on the other relay needs it too

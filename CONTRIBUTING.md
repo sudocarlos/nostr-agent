@@ -10,7 +10,7 @@
 
 - `skills/nostr/` — the only skill: `SKILL.md`, `references/` and `scripts/`. `SKILL.md` stays under 5 KB and its description under 1,024 characters.
 - `tests/verify.mjs` — manifest sync, no-injection check, OpenCode V1/V2 tests, hygiene checks and shell syntax checks. Runs in CI.
-- `tests/recipes.sh` — the documented `nak` and `ngit` recipes and `inbox.sh` on loopback relays. CI has neither `nak` nor `ngit`, so run it yourself.
+- `tests/recipes.sh` — the documented `nak` and `ngit` recipes and `inbox.sh` on loopback relays. `tests/fake-relay.mjs` plays relays that misbehave. CI has neither `nak` nor `ngit`, so run it yourself.
 
 ## Harness Capability Matrix
 
