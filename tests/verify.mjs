@@ -320,29 +320,47 @@ fiatjaf_npub = "npub180cvv07tjdrrgpa0j7j7tmnyl2yr6yr7l8j4s3evf6u64th6gkwsyjh6w6"
 assert ngitscout.npub_short(fiatjaf_hex, 60) == fiatjaf_npub
 assert ngitscout.npub_short(fiatjaf_hex, 12) == fiatjaf_npub[:17] + "…"
 
-rows, loaded = ngitscout.search_nostr(["nostr"], limit=5)
-assert loaded >= 5000, f"expected >=5000 corpus rows, got {loaded}"
-assert len(rows) == 5
+from unittest.mock import patch
+from pathlib import Path
 
-# ngitscout nostr truncation hint must reference --limit, not --max-rows
-out, err = io.StringIO(), io.StringIO()
-with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
-    ngitscout.main(["nostr", "nostr", "-n", "2"])
-assert "--limit" in err.getvalue() and "--max-rows" not in err.getvalue()
+def fixture(name):
+    return json.dumps(dict(pubkey=fiatjaf_hex, name="nostr-" + name)).encode()
 
-# ngitscout fresh cache must live under XDG_CACHE_HOME, never inside SKILL_DIR
-with tempfile.TemporaryDirectory() as tmpdir:
-    old_cache = os.environ.get("XDG_CACHE_HOME")
-    os.environ["XDG_CACHE_HOME"] = tmpdir
-    try:
-        fc = ngitscout._fresh_cache_path()
-        assert fc.startswith(tmpdir), f"expected fresh cache under XDG_CACHE_HOME, got {fc}"
-        assert not fc.startswith(ngitscout.SKILL_DIR)
-    finally:
-        if old_cache is None:
-            os.environ.pop("XDG_CACHE_HOME", None)
-        else:
-            os.environ["XDG_CACHE_HOME"] = old_cache
+files = {"repos.jsonl": fixture("repo"), "fresh.jsonl": fixture("base")}
+pins = {name: hashlib.sha256(data).hexdigest() for name, data in files.items()}
+with tempfile.TemporaryDirectory() as tmpdir, patch.dict(os.environ, XDG_CACHE_HOME=tmpdir), patch.object(ngitscout, "BASELINE_SHA256", pins), patch.object(ngitscout, "http_get") as get:
+    cache = Path(tmpdir) / "ngitscout"
+    cache.mkdir()
+    fresh = cache / "fresh.jsonl"
+    fresh.write_bytes(fixture("live"))
+    get.side_effect = lambda url: files[url.rsplit("/", 1)[1]]
+    rows, loaded = ngitscout.search_nostr(["nostr"])
+    assert loaded == 3 and get.call_count == 2
+    assert {row["name"] for row in rows} == {"nostr-live", "nostr-repo", "nostr-base"}
+    assert fresh.read_bytes() == fixture("live")
+
+    # A warm cache needs no network. Truncation must point to --limit.
+    out, err = io.StringIO(), io.StringIO()
+    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+        ngitscout.main(["nostr", "nostr", "-n", "2"])
+    assert "--limit" in err.getvalue() and "--max-rows" not in err.getvalue()
+    assert get.call_count == 2
+
+    target = cache / "baseline" / "repos.jsonl"
+    target.unlink()
+    get.side_effect = None
+    get.return_value = fixture("bad")
+    with contextlib.redirect_stderr(io.StringIO()) as err:
+        assert ngitscout.search_nostr(["nostr"])[1] == 2
+    assert "SHA-256 mismatch" in err.getvalue() and not target.exists()
+
+    get.side_effect = OSError("offline")
+    with contextlib.redirect_stderr(io.StringIO()) as err:
+        assert ngitscout.search_nostr(["nostr"])[1] == 2
+        fresh.unlink()
+        (cache / "baseline" / "fresh.jsonl").write_bytes(fixture("corrupt"))
+        assert ngitscout.search_nostr(["nostr"]) == ([], 0)
+    assert "offline" in err.getvalue()
 
 # _nak_bootstrap checksum loading and non-Linux guard
 sums = _nak_bootstrap._load_checksums(os.path.join(ngitscout.SKILL_DIR, "scripts", "nak-checksums.txt"))

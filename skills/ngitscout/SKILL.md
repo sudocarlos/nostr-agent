@@ -25,7 +25,7 @@ Run `python3 scripts/ngitscout.py --help` (or `<subcmd> --help`) for all flags (
 # full sweep: Nostr NIP-34 (first, never buried) + GitHub + GitLab
 python3 scripts/ngitscout.py search 'git relay' -n 5
 
-# Nostr NIP-34 repos only — local corpus, offline
+# Nostr NIP-34 repos only — cached after first use
 python3 scripts/ngitscout.py nostr 'lightning wallet'
 
 # live Nostr relay re-crawl via nak (updates $XDG_CACHE_HOME/ngitscout/fresh.jsonl)
@@ -48,7 +48,7 @@ python3 scripts/ngitscout.py tree owner/repo
 
 ## Nostr corpus & `nak` bootstrap
 
-- Bundled baseline corpus lives read-only at `data/repos.jsonl` and `data/fresh.jsonl` (relative to this skill directory); crawl relays live at `references/ngit-crawl-relays.txt`.
+- The first Nostr search downloads `repos.jsonl` and `fresh.jsonl` from the pinned v0.4.0 commit on GitHub. Each file must match its SHA-256 digest before use. The baseline lives in `$XDG_CACHE_HOME/ngitscout/baseline/` (cache root defaults to `$HOME/.cache`). Crawl relays live in `references/ngit-crawl-relays.txt`.
 - `fresh` merges live `nak req -k 30617 --paginate` announcements into `$XDG_CACHE_HOME/ngitscout/fresh.jsonl` (deduped by `(pubkey, repo name)`, newest announcement winning) so the skill directory stays read-only.
 - Resolution order for `nak`: `$NGITSCOUT_NAK` -> `$GITSCOUT_NAK` -> `nak` on `PATH` -> (Linux only) cached pinned binary in `$XDG_CACHE_HOME/ngitscout/bin/` verified against `scripts/nak-checksums.txt`. On macOS/FreeBSD, install `nak` on `PATH` or set `NGITSCOUT_NAK`. A digest mismatch is refused and never executed.
 
@@ -56,4 +56,4 @@ python3 scripts/ngitscout.py tree owner/repo
 
 - Unauthenticated GitHub search allows ~10 req/min; keep `--limit` small (default 10).
 - On HTTP 403/429, the tool skips that forge with a stderr note — do not hammer retries.
-- **Query hygiene & offline fallback:** search with generic capability keywords only (never proprietary codenames or secrets); when offline, use `nostr` against the bundled local corpus.
+- **Query hygiene & offline fallback:** search with generic capability keywords only (never proprietary codenames or secrets); when offline, `nostr` searches available baseline and crawl data. Missing or invalid files produce a stderr note. An empty cache means no results.
