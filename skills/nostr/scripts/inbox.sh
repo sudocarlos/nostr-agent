@@ -181,8 +181,9 @@ open() {
   if [ "$bunker" = 1 ]; then limited nak decrypt -p "$1" < "$tmp/cipher" 2> "$tmp/err"
   else nak decrypt -p "$1" < "$tmp/cipher" 2> "$tmp/err"; fi
 }
-# A remote signer that answers with an error is alive; without an answer the wrap may be good, so it stays unseen
-answered() { [ "$bunker" = 0 ] || grep -q 'response error:' "$tmp/err"; }
+# Did the remote signer try to decrypt? If not, the wrap may be good, so it stays unseen.
+# A signer that rejects the agent also gives a `response error:`, but as `failed to connect to bunker`
+answered() { [ "$bunker" = 0 ] || grep -q 'failed to decrypt: response error:' "$tmp/err"; }
 # signer_failed <status> <event id>
 signer_failed() {
   local reason

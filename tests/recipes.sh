@@ -225,8 +225,14 @@ signer_recipes() (
   as "$AGENTKEY" nak event -k 10050 -t relay="$INBOX" "$A" < /dev/null >/dev/null 2>&1
   dm op.key locked "$INBOX"
   # A remote signer on the first relay
-  (IFS= read -r NOSTR_SECRET_KEY < "$AGENTKEY"; export NOSTR_SECRET_KEY; exec nak bunker --authorized-secrets hunter2 "$A" < /dev/null > bunker.log 2>&1) & BUNKER=$!; pids+=($BUNKER)
-  for _ in $(seq 20); do grep -q 'bunker://' bunker.log && break; sleep 0.5; done
+  # Without this, nak talks to the signer with the machine default key
+  newkey client.key; IFS= read -r NOSTR_CLIENT_KEY < client.key; export NOSTR_CLIENT_KEY
+  # bunker <secret>
+  bunker() {
+    (IFS= read -r NOSTR_SECRET_KEY < "$AGENTKEY"; export NOSTR_SECRET_KEY; exec nak bunker --authorized-secrets "$1" "$A" < /dev/null > bunker.log 2>&1) & BUNKER=$!; pids+=($BUNKER)
+    for _ in $(seq 20); do grep -q 'bunker://' bunker.log && break; sleep 0.5; done
+  }
+  bunker hunter2
   echo "bunker://$AGENT?relay=ws%3A%2F%2F127.0.0.1%3A$((BASE_PORT + 12))&secret=hunter2" > op.uri
   check "save a remote signer's address" doc 'cat < /path' "s#/path/to/0600/bunker.uri#$PWD/op.uri#"
   check "save its identity" doc 'mode: "bunker"' "s/<operator-hex>/$OP/"
@@ -249,6 +255,10 @@ signer_recipes() (
   sleep 3; kill "$CHECK"; wait "$CHECK" 2>/dev/null
   same "a stopped check leaves no nak behind" "$(pgrep -f "nak req .*$AGENT" | wc -l | tr -d ' ')" 0
   refuse "a dead signer's error hides the secret" grep -q hunter2 dead.err
+  bunker changed
+  inbox --timeout 5 --relay "$A" > rejected.out 2> rejected.err; CODE=$?
+  same "a signer that rejects the agent does not make a DM look broken" "$CODE $(cat rejected.out) $(grep -c 'remote signer failed on' rejected.err)" "1  1" || cat rejected.err
+  refuse "a rejection hides the secret" grep -q hunter2 rejected.err
   exit "$FAILED"
 )
 
