@@ -13,7 +13,7 @@ It covers:
 - publishing repos, issues and pull requests on Nostr
 - finding existing Nostr projects
 - security for Nostr clients
-- a small CLI, `nostrctl`, for an agent's identity, inbound mentions and DMs, and replies
+- an agent's own identity, checking its mentions and DMs, and replying
 
 ## Prerequisites
 
@@ -22,8 +22,7 @@ It covers:
   curl -sSL https://raw.githubusercontent.com/fiatjaf/nak/master/install.sh | sh
   ```
 - **`ngit`** and `git-remote-nostr` for git work, tested with v3.3.0. See [ngit.dev](https://ngit.dev).
-- **`jq`** for editing events.
-- **Python 3** for `nostrctl`. It needs no packages.
+- **`jq`** 1.6+ for editing events, checking the inbox and replying.
 - **Node.js 20+** for the OpenCode plugin and the tests.
 - **[nostrbook-mcp](https://gitlab.com/soapbox-pub/nostrbook/-/blob/main/docs/mcp.md)** for looking up NIPs. The skill falls back to GitHub without it. It needs Node.js 24+, is licensed under AGPL-3.0, and contacts nostrbook.dev, GitHub and Nostr relays.
   ```sh

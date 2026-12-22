@@ -1,0 +1,195 @@
+#!/usr/bin/env bash
+# Prints unseen kind-1 mentions and NIP-17 DMs for the saved identity as JSON lines, oldest first.
+# Only the operator's and allowlisted senders' text is shown. See references/identity.md.
+set -u
+umask 077
+
+usage="Usage: inbox.sh [--days N] [--relay URL]... [--timeout N]
+  --days N     how far back to look (default 14)
+  --relay URL  relay for mentions and for the kind-10050 inbox lookup (repeatable)
+  --timeout N  seconds to wait for one relay or remote signer request (default 60)
+Exit codes: 0 complete, 1 a relay or signer failed so messages may be missing, 2 setup problem"
+
+incomplete=0
+fail() { echo "[inbox: $1]" >&2; exit 2; }
+warn() { echo "[inbox: $1]" >&2; incomplete=1; }
+# nak puts the full bunker:// address, secret included, in its errors
+last_error() { sed 's#bunker://[^[:space:]]*#bunker://<redacted>#g' "$tmp/err" | grep . | tail -n 1; }
+
+days=14 relays=() timeout=60
+while [ $# -gt 0 ]; do
+  case $1 in
+    --days) [[ ${2:-} =~ ^[0-9]{1,4}$ ]] || fail "--days needs a number"; days=$2; shift 2 ;;
+    --relay) [[ ${2:-} =~ ^wss?:// ]] || fail "--relay needs a ws:// or wss:// URL"; relays+=("$2"); shift 2 ;;
+    --timeout) [[ ${2:-} =~ ^[1-9][0-9]{0,3}$ ]] || fail "--timeout needs a number of seconds"; timeout=$2; shift 2 ;;
+    -h|--help) echo "$usage"; exit 0 ;;
+    *) echo "$usage" >&2; exit 2 ;;
+  esac
+done
+[ ${#relays[@]} -gt 0 ] || relays=(wss://relay.primal.net wss://relay.snort.social)
+
+for tool in nak jq; do command -v "$tool" > /dev/null || fail "missing tool: $tool"; done
+read -r tmp < <(mktemp -d "${TMPDIR:-/tmp}/nostr-inbox.XXXXXX") && [ -d "$tmp" ] || fail "cannot create a temporary folder"
+child=
+trap '[ -z "$child" ] || kill -9 "$child" 2> /dev/null; rm -rf "$tmp"' EXIT
+trap 'exit 130' INT TERM
+
+# limited <command>: stops it after $timeout seconds with status 137, because nak waits forever for a dead remote signer.
+# Never run it in a pipe: the EXIT trap could not stop the child then
+limited() {
+  local start=$SECONDS status
+  "$@" <&0 &
+  child=$!
+  while kill -0 "$child" 2> /dev/null; do
+    if (( SECONDS - start >= timeout )); then kill -9 "$child" 2> /dev/null; break; fi
+    sleep 0.1
+  done
+  wait "$child" 2> /dev/null
+  status=$?
+  child=
+  return "$status"
+}
+
+# ---- identity ----
+
+identity="${XDG_CONFIG_HOME:-$HOME/.config}/nostr-agent/identity.json"
+[ -r "$identity" ] || fail "cannot read $identity; set up an identity first, or allow access to it if this is a sandbox"
+jq -e 'type == "object"' "$identity" > /dev/null 2>&1 || fail "$identity is not valid JSON"
+
+IFS= read -r key_file < <(jq -r '.secret_file // .nsec_file // empty' "$identity") || fail "$identity names no secret_file"
+[ -r "$key_file" ] || fail "cannot read the key file $key_file"
+read -r mode < <(ls -lL "$key_file" | cut -c5-10)
+[ "$mode" = "------" ] || fail "other users can access $key_file; run: chmod 600 on it"
+# The saved key only: with no key, nak would use the machine's default key
+export NOSTR_SECRET_KEY=
+read -r NOSTR_SECRET_KEY < "$key_file"
+[ -n "$NOSTR_SECRET_KEY" ] || fail "the first line of $key_file is empty"
+
+me=
+read -r me < <(jq -r '.pubkey // empty | ascii_downcase' "$identity")
+if [ -z "$me" ]; then
+  read -r npub < <(jq -r '.npub // empty' "$identity") || fail "$identity has no pubkey"
+  read -r me < <(nak decode "$npub" < /dev/null 2> /dev/null)
+fi
+[[ $me =~ ^[0-9a-f]{64}$ ]] || fail "$identity has no valid pubkey"
+bunker=0
+if [[ $NOSTR_SECRET_KEY == bunker://* ]]; then
+  bunker=1
+else
+  read -r derived < <(nak key public < "$key_file" 2> /dev/null)
+  [ "${derived:-}" = "$me" ] || fail "the key in $key_file does not belong to the pubkey in $identity"
+fi
+
+jq -c --arg me "$me" '
+  ([.allowlist[]? | {(ascii_downcase): "allowlist"}] + [.operator // empty | {(ascii_downcase): "operator"}])
+  | add // {} | del(.[$me])' "$identity" > "$tmp/trust.json" 2> /dev/null || fail "$identity has a broken operator or allowlist"
+jq -e 'all(keys[]; test("^[0-9a-f]{64}$"))' "$tmp/trust.json" > /dev/null || fail "operator and allowlist must be 64-character hex pubkeys"
+authors=()
+while read -r pubkey; do authors+=(-a "$pubkey"); done < <(jq -r 'keys[]' "$tmp/trust.json")
+[ ${#authors[@]} -gt 0 ] || fail "$identity names no operator or allowlist, so nobody may reach the agent"
+
+# ---- history ----
+
+history="${XDG_STATE_HOME:-$HOME/.local/state}/nostr-agent/inbox-history.jsonl"
+mkdir -p "${history%/*}" && : >> "$history" || fail "cannot write $history"
+# A sender who was ignored as a stranger and trusted later is shown after all
+jq -nRc --slurpfile trust "$tmp/trust.json" '
+  reduce (inputs | fromjson? | objects | select(.id | type == "string")) as $e ({};
+    if $e.status == "ignored" and $trust[0][$e.from // ""] then . else .[$e.id] = true end)' "$history" > "$tmp/seen.json" || fail "cannot read $history"
+
+# ---- fetch ----
+
+# fetch <relay> <nak req flags>: prints events, and warns when the relay did not serve them all
+fetch() {
+  local relay=$1 start=$SECONDS status
+  shift
+  limited nak req --auth "$@" "$relay" < /dev/null > "$tmp/got" 2> "$tmp/err"
+  status=$?
+  grep '^{' "$tmp/got"
+  if [ "$status" != 0 ] || grep -q 'CLOSED:\|auth failed' "$tmp/err"; then
+    read -r reason < <(last_error)
+    warn "$relay failed: ${reason:-exit $status}"
+  elif (( SECONDS - start >= 7 )); then
+    # nak stops waiting after 7 seconds and still exits 0
+    warn "$relay was too slow, so messages may be missing"
+  fi
+}
+
+read -r since dm_since < <(jq -nr --arg days "$days" '(now | floor) - ($days | tonumber) * 86400 | "\(.) \(. - 172800)"')
+: > "$tmp/lists"; : > "$tmp/notes"; : > "$tmp/wraps"
+for relay in "${relays[@]}"; do
+  # Without --paginate, which leaves out events dated slightly in the future
+  fetch "$relay" -k 10050 -a "$me" >> "$tmp/lists"
+  fetch "$relay" --paginate -k 1 -p "$me" "${authors[@]}" -s "$since" >> "$tmp/notes"
+done
+inbox=()
+while IFS= read -r relay; do inbox+=("$relay"); done < <(jq -rs --arg me "$me" '
+  map(select(.kind == 10050 and .pubkey == $me)) | max_by(.created_at) // empty
+  | [.tags[] | select(.[0] == "relay") | .[1] | strings | select(test("^wss?://[^\\s]+$"))] | unique[]' "$tmp/lists")
+[ ${#inbox[@]} -gt 0 ] || inbox=("${relays[@]}")
+# Senders may date a gift wrap up to two days back (NIP-59)
+for relay in "${inbox[@]}"; do fetch "$relay" --paginate -k 1059 -p "$me" -s "$dm_since" >> "$tmp/wraps"; done
+
+# ---- sort out ----
+
+: > "$tmp/out"; : > "$tmp/ignored"
+jq -c --arg me "$me" --slurpfile seen "$tmp/seen.json" --slurpfile trust "$tmp/trust.json" '
+  select(.kind == 1 and $trust[0][.pubkey] and ($seen[0][.id] | not) and any(.tags[]; .[0] == "p" and .[1] == $me))
+  | {id, kind, from: .pubkey, trust: $trust[0][.pubkey], sent: .created_at, content, tags}' "$tmp/notes" >> "$tmp/out"
+
+# show <from> <trust> <problem>: prints a wrap without any text from its sender
+show() {
+  jq -c --arg from "$1" --arg trust "$2" --arg problem "$3" \
+    '{id, kind, from: (if $from == "" then null else $from end), trust: $trust, sent: .created_at, problem: $problem}' "$tmp/wrap" >> "$tmp/out"
+}
+ignore() {
+  jq -c --arg from "$1" '{id, kind, from: (if $from == "" then null else $from end), sent: .created_at,
+    handled_at: (now | floor), status: "ignored", reply_id: null}' "$tmp/wrap" >> "$tmp/ignored"
+}
+# open <peer> <file>: decrypts the content of the event in <file>
+open() {
+  jq -j .content "$2" > "$tmp/cipher"
+  if [ "$bunker" = 1 ]; then limited nak decrypt -p "$1" < "$tmp/cipher" 2> "$tmp/err"
+  else nak decrypt -p "$1" < "$tmp/cipher" 2> "$tmp/err"; fi
+}
+# signer_failed <status> <event id>: a remote signer can fail on a good wrap, so the wrap stays unseen
+signer_failed() {
+  local reason
+  read -r reason < <(last_error)
+  [ "$1" != 137 ] || reason="no answer in $timeout seconds"
+  warn "remote signer failed on $2: ${reason:-unknown error}"
+}
+
+jq -cs --slurpfile seen "$tmp/seen.json" 'unique_by(.id)[] | select(.kind == 1059 and ($seen[0][.id] | not))' "$tmp/wraps" > "$tmp/todo"
+while IFS= read -r line <&3; do
+  printf '%s\n' "$line" > "$tmp/wrap"
+  read -r id peer < <(jq -r '"\(.id) \(.pubkey)"' "$tmp/wrap")
+  # `nak gift unwrap` would ask public relays about the agent and the sender
+  open "$peer" "$tmp/wrap" > "$tmp/seal"; status=$?
+  if [ "$status" != 0 ]; then
+    if [ "$bunker" = 1 ]; then signer_failed "$status" "$id"; [ "$status" = 137 ] && break; continue; fi
+    show "" unreadable "cannot be decrypted"; ignore ""; continue
+  fi
+  # The seal's signature is the only proof of who sent the message. The sender wrote this text, so
+  # rewrite it as one plain object: nak then verifies exactly what jq reads below
+  if ! jq -ces 'if length == 1 and .[0].kind == 13 then .[0] else empty end' "$tmp/seal" > "$tmp/seal.json" 2> /dev/null \
+    || ! nak verify < "$tmp/seal.json" > /dev/null 2>&1; then
+    show "" unreadable "has no valid seal"; ignore ""; continue
+  fi
+  read -r from < <(jq -r .pubkey "$tmp/seal.json")
+  read -r trust < <(jq -r --arg from "$from" '.[$from] // "stranger"' "$tmp/trust.json")
+  if [ "$from" = "$me" ]; then ignore "$from"; continue; fi
+  if [ "$trust" = stranger ]; then show "$from" stranger "not on the allowlist"; ignore "$from"; continue; fi
+  open "$from" "$tmp/seal.json" > "$tmp/rumor"; status=$?
+  if [ "$status" != 0 ] && [ "$bunker" = 1 ]; then signer_failed "$status" "$id"; [ "$status" = 137 ] && break; continue; fi
+  if [ "$status" != 0 ] || ! jq -es 'length == 1 and (.[0].content | type == "string")' "$tmp/rumor" > /dev/null 2>&1; then
+    show "$from" "$trust" "cannot be decrypted; the sender may use a separate encryption key (NIP-4E)"; continue
+  fi
+  jq -c --arg from "$from" --arg trust "$trust" --slurpfile wrap "$tmp/wrap" '
+    {id: $wrap[0].id, kind: 1059, from: $from, trust: $trust, sent: (.created_at // $wrap[0].created_at),
+     rumor_kind: .kind, content, tags: (.tags // [])}' "$tmp/rumor" >> "$tmp/out"
+done 3< "$tmp/todo"
+
+jq -cs 'unique_by(.id) | sort_by(.sent)[]' "$tmp/out" || exit 1
+cat "$tmp/ignored" >> "$history" || warn "cannot write $history"
+exit "$incomplete"
