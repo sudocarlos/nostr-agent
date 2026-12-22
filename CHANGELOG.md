@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-22
+
 ### Breaking changes
 - One skill, `nostr`, replaces five. The `nostr-git`, `nostr-security`, `nostr-dms` and `ngitscout` skills are gone, with their OpenCode commands. Security and DM guidance moved to [references](skills/nostr/references/).
 - Nothing is injected into sessions any more. The rules, harness notes and hooks are gone, so the key and payment rules apply only once the skill loads.

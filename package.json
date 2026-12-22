@@ -1,6 +1,6 @@
 {
   "name": "nostr-agent",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "description": "One Nostr skill for coding agents: safe key handling, nak and ngit recipes, client security, DMs, zaps and Blossom.",
   "type": "module",
   "main": ".opencode/plugins/nostr-agent.js",
