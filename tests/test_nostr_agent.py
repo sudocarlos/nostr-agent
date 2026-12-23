@@ -478,10 +478,11 @@ class Decryption(unittest.TestCase):
 class Addresses(unittest.TestCase):
     def test_only_public_ones(self):
         for address in ("127.0.0.1", "10.0.0.1", "192.168.1.1", "169.254.169.254", "100.64.0.1", "0.0.0.0", "224.0.0.1",
-                        "::1", "::ffff:127.0.0.1", "fe80::1", "fd00::1"):
+                        "::1", "::ffff:127.0.0.1", "fe80::1", "fd00::1", "64:ff9b::a00:1"):
             with self.subTest(address), self.assertRaises(nostr_agent.DownloadError):
                 nostr_agent.public_addresses(address, 443)
         self.assertEqual(nostr_agent.public_addresses("8.8.8.8", 443), ["8.8.8.8"])
+        self.assertEqual(len(nostr_agent.public_addresses("64:ff9b::808:808", 443)), 1)
 
     def test_one_local_address_among_public_ones_is_refused(self):
         answers = [(2, 1, 6, "", (address, 443)) for address in ("8.8.8.8", "10.0.0.1")]
@@ -492,12 +493,15 @@ class Addresses(unittest.TestCase):
 class FileServer(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
         if self.path.startswith("/slow"):
-            slow_headers = self.path == "/slow-headers"
-            self.wfile.write(b"HTTP/1.1 200 OK\r\n" + (b"" if slow_headers else b"\r\n"))
+            start, step = {
+                "/slow-headers": (b"", b"X: y\r\n"), "/slow-body": (b"\r\n", b"x"),
+                "/slow-chunk": (b"Transfer-Encoding: chunked\r\nConnection: close\r\n\r\n", b"0"),
+            }[self.path]
+            self.wfile.write(b"HTTP/1.1 200 OK\r\n" + start)
             for _ in range(20):
                 time.sleep(0.2)
                 try:
-                    self.wfile.write(b"X: y\r\n" if slow_headers else b"x")
+                    self.wfile.write(step)
                 except OSError:
                     return
             return
@@ -566,7 +570,7 @@ class Downloads(unittest.TestCase):
 
     def test_a_slow_server_does_not_outlast_the_timeout(self):
         self.trust_server()
-        for path in ("/slow-headers", "/slow-body"):
+        for path in ("/slow-headers", "/slow-body", "/slow-chunk"):
             start = time.monotonic()
             with self.subTest(path), self.assertRaisesRegex(nostr_agent.DownloadError, "too long"):
                 nostr_agent.fetch_file(f"https://files.example:{self.port}{path}", start + 1)

@@ -36,6 +36,7 @@ CROWDED = 100
 MAX_FILE = 25 * 1024 * 1024
 MAX_REDIRECTS = 3
 HEX_KEY = re.compile(r"[0-9a-f]{64}")
+NAT64 = ipaddress.ip_network("64:ff9b::/96")
 RELAY_URL = re.compile(r"wss?://\S+")
 SERVED, NO_CHALLENGE, REFUSED = "served", "no challenge", "refused"
 
@@ -118,7 +119,7 @@ def to_event(value):
 
 NakResult = collections.namedtuple("NakResult", "status out err timed_out")
 children = set()
-children_lock = threading.Lock()
+children_lock = threading.RLock()  # a second signal can interrupt stop() itself
 
 
 def run_nak(*args, secret="", stdin=None, timeout=None):
@@ -596,6 +597,8 @@ def public_addresses(host, port):
         raise DownloadError(f"cannot find {host}")
     for address in addresses:
         ip = ipaddress.ip_address(address.split("%")[0])
+        if ip in NAT64:
+            ip = ipaddress.ip_address(int(ip) & 0xFFFFFFFF)  # the IPv4 address that this one leads to
         if not ip.is_global or ip.is_multicast:
             raise DownloadError(f"{host} is not a public address")
     return addresses
@@ -616,6 +619,7 @@ class PinnedConnection(http.client.HTTPSConnection):
         super().__init__(host, port, context=self.tls)
         self.addresses = addresses
         self.deadline = deadline
+        self.stoppable = None
 
     def connect(self):
         for address in self.addresses:
@@ -626,14 +630,16 @@ class PinnedConnection(http.client.HTTPSConnection):
                 failure = error
         else:
             raise failure
-        self.sock = self.tls.wrap_socket(plain, server_hostname=self.host, do_handshake_on_connect=False)
+        # http.client forgets self.sock while it still reads the body, if the server closes the connection
+        self.sock = self.stoppable = self.tls.wrap_socket(
+            plain, server_hostname=self.host, do_handshake_on_connect=False)
         self.sock.do_handshake()
 
     def interrupt(self):
         """Ends a read in another thread, because a socket's own timeout starts again with every byte."""
-        if self.sock:
+        if self.stoppable:
             try:
-                socket.socket.shutdown(self.sock, socket.SHUT_RDWR)
+                socket.socket.shutdown(self.stoppable, socket.SHUT_RDWR)
             except OSError:
                 pass
 
@@ -885,7 +891,7 @@ def build_parser():
                      "<id> --inbox inbox.jsonl --output picture.jpg")
     add_message(parser)
     parser.add_argument("--output", required=True, metavar="FILE", help="new file to write")
-    add_timeout(parser, "the download")
+    add_timeout(parser, "each link to the file")
 
     parser = command("identity", "create", identity_create, "Save which key the agent uses and who its operator is.",
                      "--mode generated --operator <npub>")
