@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.7.2] - 2026-12-22
+
 ### Changed
 - The `nostr` skill tells agents to search the ngit index, then GitHub and GitLab, before they plan or build a Nostr tool, even from a plan written elsewhere. The plan or reply gets an **Existing projects searched** line, or "Not searched" and why. Bug fixes, docs and small edits skip the search.
 - The NIPs mirror command moved to [nak.md](skills/nostr/references/nak.md#nips-mirror).
