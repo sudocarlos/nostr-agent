@@ -553,7 +553,9 @@ def find_message(args):
 
 
 def thread_tags(message):
-    parents = [tag for tag in clean_tags(message.get("tags")) if tag[0] == "e" and len(tag) > 1]
+    # Older clients mark a note that is only quoted as `mention`
+    parents = [tag for tag in clean_tags(message.get("tags"))
+               if tag[0] == "e" and len(tag) > 1 and tag[3:4] != ["mention"]]
     roots = [tag for tag in parents if tag[3:4] == ["root"]]
     if not parents:
         return [["e", message["id"], "", "root"]]
@@ -921,7 +923,8 @@ def main():
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     sys.stderr.reconfigure(errors="replace")
     for name in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
-        signal.signal(name, stop)
+        if signal.getsignal(name) != signal.SIG_IGN:  # nohup ignores SIGHUP on purpose
+            signal.signal(name, stop)
     try:
         if not shutil.which("nak"):
             raise SetupError("missing tool: nak")

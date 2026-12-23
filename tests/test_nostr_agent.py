@@ -289,6 +289,19 @@ class InboxList(CommandTest):
             os.kill(self.calls()[-1]["pid"], 0)
 
 
+    def test_a_check_under_nohup_survives_a_closed_terminal(self):
+        self.world["relays"][RELAY].update(sleep=1, events=[mention("hi", OP)])
+        check = subprocess.Popen(self.command("inbox", "list", "--relay", RELAY), env=self.env, text=True,
+                                 stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                 preexec_fn=lambda: signal.signal(signal.SIGHUP, signal.SIG_IGN))
+        deadline = time.monotonic() + 20
+        while not any(call["args"][0] == "req" for call in self.calls()) and time.monotonic() < deadline:
+            time.sleep(0.05)
+        check.send_signal(signal.SIGHUP)
+        self.assertIn('"content":"hi"', check.communicate(timeout=30)[0])
+        self.assertEqual(check.returncode, 0)
+
+
 class RemoteSigner(CommandTest):
     def setUp(self):
         super().setUp()
@@ -333,6 +346,7 @@ class Replies(CommandTest):
             ([], [["e", "a" * 64, "", "root"]]),
             ([["e", "first"], ["e", "top", "", "root"]], [["e", "top", "", "root"], reply]),
             ([["e", "first"], ["e", "second"]], [["e", "first", "", "root"], reply]),
+            ([["e", "quoted", "", "mention"]], [["e", "a" * 64, "", "root"]]),
         ):
             draft, = self.draft({"kind": 1, "tags": tags})
             self.assertEqual((draft["kind"], draft["tags"]), (1, expected + [["p", OP]]))
