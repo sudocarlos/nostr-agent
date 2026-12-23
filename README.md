@@ -11,7 +11,7 @@ It covers:
 - safe handling of keys, wallets and untrusted events
 - NIP lookup, relays, profiles, encryption, direct messages, zaps and Blossom
 - publishing repos, issues and pull requests on Nostr
-- finding existing Nostr projects
+- searching for existing Nostr projects before planning or building a tool
 - security for Nostr clients
 - an agent's own identity, checking its mentions and DMs, and replying
 
