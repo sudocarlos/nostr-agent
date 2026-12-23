@@ -6,6 +6,7 @@ import os
 import pathlib
 import shutil
 import signal
+import socket
 import ssl
 import subprocess
 import sys
@@ -558,6 +559,19 @@ class Downloads(unittest.TestCase):
         self.trust_server()
         self.assertEqual(self.fetch("/file?a=1"), b"x" * 100)
         self.assertEqual(self.fetch("/moved"), b"x" * 100)
+
+    def test_a_dead_address_leaves_time_for_a_working_one(self):
+        self.trust_server()
+        self.patch(nostr_agent, "public_addresses", lambda host, port: ["192.0.2.1", "127.0.0.1"])
+        connect = socket.create_connection
+
+        def dead_or_alive(address, timeout):
+            if address[0] == "192.0.2.1":
+                time.sleep(timeout)
+                raise socket.timeout("timed out")
+            return connect(address, timeout)
+        self.patch(socket, "create_connection", dead_or_alive)
+        self.assertEqual(nostr_agent.fetch_file(f"https://files.example:{self.port}/file?a=1", time.monotonic() + 2), b"x" * 100)
 
     def test_refusals(self):
         self.trust_server()

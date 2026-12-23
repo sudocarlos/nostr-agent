@@ -622,14 +622,17 @@ class PinnedConnection(http.client.HTTPSConnection):
         self.stoppable = None
 
     def connect(self):
-        for address in self.addresses:
+        for tried, address in enumerate(self.addresses):
+            # A dead address, such as broken IPv6, must leave time for the others
+            patience = min(10, time_left(self.deadline) / (len(self.addresses) - tried))
             try:
-                plain = socket.create_connection((address, self.port), time_left(self.deadline))
+                plain = socket.create_connection((address, self.port), patience)
                 break
             except OSError as error:
                 failure = error
         else:
             raise failure
+        plain.settimeout(time_left(self.deadline))
         # http.client forgets self.sock while it still reads the body, if the server closes the connection
         self.sock = self.stoppable = self.tls.wrap_socket(
             plain, server_hostname=self.host, do_handshake_on_connect=False)
