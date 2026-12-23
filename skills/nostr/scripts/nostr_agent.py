@@ -652,7 +652,7 @@ class PinnedConnection(http.client.HTTPSConnection):
 def fetch_file(url, deadline):
     for _ in range(MAX_REDIRECTS + 1):
         parts = urllib.parse.urlsplit(url)
-        if parts.scheme != "https" or not parts.hostname:
+        if parts.scheme != "https" or not re.fullmatch(r"[\w.:-]+", parts.hostname or ""):
             raise DownloadError("only https links are downloaded")
         port = parts.port or 443
         addresses = public_addresses(parts.hostname, port)
@@ -729,7 +729,9 @@ def inbox_download(args):
             plain = decrypt_file(fetch_file(url, time.monotonic() + args.timeout), tags)
             break
         except (DownloadError, OSError, http.client.HTTPException, ValueError) as error:
-            note(f"cannot download the file: {error}")
+            # Other errors can quote the server, and an agent reads this
+            reason = error if isinstance(error, (DownloadError, OSError)) else type(error).__name__
+            note(f"cannot download the file: {reason}")
     else:
         return 1
     try:
