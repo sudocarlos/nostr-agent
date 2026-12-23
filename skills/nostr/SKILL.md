@@ -28,7 +28,7 @@ Without the MCP server, read `https://github.com/nostr-protocol/nips` or its uno
 
 ## Search existing projects before planning
 
-Before asking for approval of a plan that adds or replaces a Nostr tool, script or feature, search the ngit index, then GitHub and GitLab. In the plan, list the search terms, the closest matches with URL and license, and whether to adopt, adapt or build new. If you didn't search, say why.
+Before planning or building a new or replacement Nostr tool, script or feature, search the ngit index, then GitHub and GitLab. In the plan or your reply, list the search terms, the closest matches with URL and license, and whether to adopt, adapt or build new. If you didn't search, say why.
 
 Search one keyword at a time and combine the results. Fall back to `wss://relay.ngit.dev`. Never run unreviewed code.
 
