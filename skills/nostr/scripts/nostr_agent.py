@@ -27,7 +27,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 import _aes_gcm
 
-VERSION = "0.7.2"
+VERSION = "0.8.0"
 DEFAULT_RELAYS = ["wss://relay.primal.net", "wss://relay.snort.social"]
 DAY = 86400
 NAK_PATIENCE = 7  # nak stops waiting for a relay after this many seconds, and still exits 0

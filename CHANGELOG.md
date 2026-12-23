@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-12-23
+
 ### Breaking changes
 - `scripts/nostr_agent.py inbox list` replaces `scripts/inbox.sh`, with the same options, output fields and history. Change scheduled tasks that name the old script. It needs Python 3.9+, and no packages.
 
@@ -22,6 +24,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 - A DM that arrives in two gift wraps shows up once.
 - A DM whose text names another sender than the one who signed it shows a `problem` and no text. Before, it showed the text, with the right sender.
+- A public reply to a note that only quotes another one, in the older `mention` style, no longer joins the quoted note's thread.
 
 ## [0.7.2] - 2026-12-22
 
