@@ -229,16 +229,17 @@ test("skills pass strict hygiene", () => {
   }
 });
 
-test("inbox.sh parses, checks its arguments, and has no leftovers of the Python scripts", () => {
-  const script = path.join(rootDir, "skills/nostr/scripts/inbox.sh");
-  const run = (...args) => spawnSync("bash", [script, ...args], { encoding: "utf8" });
-  assert.equal(spawnSync("bash", ["-n", script]).status, 0);
+test("nostr_agent.py has the plugin's version, checks its arguments, and has no leftovers of the old scripts", () => {
+  const script = path.join(rootDir, "skills/nostr/scripts/nostr_agent.py");
+  const run = (...args) => spawnSync("python3", ["-B", script, ...args], { encoding: "utf8" });
+  assert.equal(run("--version").stdout.trim(), `nostr_agent ${readJson("plugin.json").version}`);
   assert.equal(run("--help").status, 0);
-  for (const args of [["--days", "soon"], ["--days"], ["--timeout", "0"], ["--relay", "--auth"], ["extra"]]) {
-    assert.equal(run(...args).status, 2, `inbox.sh ${args.join(" ")} must exit 2`);
+  assert.equal(run().status, 2);
+  for (const args of [["--days", "soon"], ["--days"], ["--timeout", "0"], ["--relay", "--auth"], ["--re", "wss://x"], ["extra"]]) {
+    assert.equal(run("inbox", "list", ...args).status, 2, `inbox list ${args.join(" ")} must exit 2`);
   }
   for (const file of [...walkFiles(path.join(rootDir, "skills")), path.join(rootDir, "README.md"), path.join(rootDir, "CONTRIBUTING.md")]) {
-    assert.doesNotMatch(fs.readFileSync(file, "utf8"), /nostrctl|on_event_conversation/, path.relative(rootDir, file));
+    assert.doesNotMatch(fs.readFileSync(file, "utf8"), /nostrctl|on_event_conversation|inbox\.sh/, path.relative(rootDir, file));
   }
 });
 

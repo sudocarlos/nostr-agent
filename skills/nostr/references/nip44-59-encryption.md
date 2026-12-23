@@ -24,7 +24,7 @@ nak gift unwrap < wrap.json
 
 **Without the two flags, `nak` v0.23.0 asks public relays about both pubkeys.** It looks for separate encryption keys (NIP-4E, kind 10044) on relays such as `purplepag.es`, `relay.primal.net`, `indexer.coracle.social` and `relay.nos.social`, which shows them who is talking to whom. If the recipient has such a key, it also addresses the wrap to that key, where an ordinary client does not look.
 
-`nak gift unwrap` makes the same lookups and has no flag to stop them. It also stops at the first wrap it cannot open. To read DMs, use [`inbox.sh`](identity.md#check-the-inbox), which opens each layer with `nak decrypt` and checks the seal with `nak verify`.
+`nak gift unwrap` makes the same lookups and has no flag to stop them. It also stops at the first wrap it cannot open. To read DMs, use [`nostr_agent.py inbox list`](identity.md#check-the-inbox), which opens each layer with `nak decrypt` and checks the seal with `nak verify`.
 
 The outer wrap uses an ephemeral sender key. The kind-13 seal uses the real sender's key. Unwrapping returns the unsigned rumor in plaintext. Keep it out of files that automation might upload or commit.
 

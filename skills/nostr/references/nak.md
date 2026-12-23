@@ -39,7 +39,7 @@ nak req --outbox -k 0 -a <pubkey> < /dev/null
 
 ### Verified `nak req` gotchas
 
-- **No `--uniq` flag on `nak req`:** `nak req` does not provide `--uniq`; fetch JSONL and deduplicate by event `id`, for example with `jq -sc 'unique_by(.id)[]'`.
+- **No `--uniq` flag on `nak req`:** `nak req` does not provide `--uniq`; fetch JSONL and deduplicate by event `id`.
 - **`stdin` eats the filter:** When `stdin` is an open pipe (e.g., inside `subprocess.run`), `nak req` tries to read a filter from `stdin` and silently returns nothing. Always pass `stdin=subprocess.DEVNULL` in scripts.
 - **Author flag is `-a` (no `--authors`):** Passing `--authors` fails with a usage error before touching any relay.
 - **Multiple kinds require repeated `-k` flags:** Use `nak req -k 1617 -k 1618`, never `-k 1617,1618`.
@@ -86,26 +86,37 @@ done
 
 ## Edit a replaceable event
 
-Use this for profiles (kind 0), follow lists (kind 3), relay lists (kind 10002) and addressable events. Start from the newest copy so that you keep every field and tag. This needs `jq`.
+Use this for profiles (kind 0), follow lists (kind 3), relay lists (kind 10002) and addressable events. Start from the newest copy so that you keep every field and tag.
 
 ```sh
-# Newest copy from several relays; for kinds 30000-39999 add -d <identifier>
-nak req -k 10002 -a <npub> wss://relay-a.example wss://relay-b.example < /dev/null | jq -sc 'max_by(.created_at)' > current.json
+# Newest copy from several relays, without its old signature; for kinds 30000-39999 add -d <identifier>
+nak req -k 10002 -a <npub> wss://relay-a.example wss://relay-b.example < /dev/null | python3 -c '
+import json, sys
+newest = max((json.loads(line) for line in sys.stdin if line.startswith("{")), key=lambda event: event["created_at"])
+print(json.dumps({key: newest[key] for key in ("kind", "tags", "content")}, indent=1, ensure_ascii=False))' > draft.json
+```
 
-# Relay list: drop one relay and add another
-jq -c '.tags |= (map(select((.[1] | rtrimstr("/")) != "wss://old.example")) + [["r", "wss://new.example", "write"]]) | del(.id, .sig, .pubkey, .created_at)' current.json > draft.json
+Now edit `draft.json` and keep everything you were not asked to change. The `content` of a profile is JSON inside a string, so change it like this:
 
-# Profile: content is JSON inside a string
-jq -c '.content |= (fromjson | .name = "new name" | tojson) | del(.id, .sig, .pubkey, .created_at)' current.json > draft.json
+```sh
+python3 -c '
+import json
+draft = json.load(open("draft.json"))
+profile = json.loads(draft["content"])
+profile["name"] = "new name"
+draft["content"] = json.dumps(profile, ensure_ascii=False)
+json.dump(draft, open("draft.json", "w"))'
+```
 
+```sh
 # Sign without publishing, check, then publish
 nak event < draft.json > signed.json
 nak verify < signed.json
 nak event wss://relay-a.example wss://relay-b.example < signed.json
 ```
 
-- **If `current.json` is `null`, stop.** No relay returned the event, so publishing would replace a copy you have not seen.
-- **Always delete `id`, `sig`, `pubkey` and `created_at`.** Otherwise `nak event` passes on the edited event with its old signature, which is invalid.
+- **If `draft.json` is empty, stop.** No relay returned the event, so publishing would replace a copy you have not seen.
+- **Never keep the old `id`, `sig`, `pubkey` and `created_at`.** Otherwise `nak event` passes on the edited event with its old signature, which is invalid.
 - Publish to the author's write relays (`nak relays --write <npub>`), then [read back](#read-back). `nak profile` omits fields, so compare the raw event.
 
 ## Upload to Blossom

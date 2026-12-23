@@ -60,7 +60,7 @@ Publish to a few healthy relays, then read the event back from each one ([DMs di
 
 Read only the file that fits the task:
 
-- [Agent keys, `ngit` login, inbox and replies](references/identity.md)
+- [Agent keys, `ngit` login, inbox, received pictures and replies](references/identity.md)
 - [`nak` recipes and traps](references/nak.md)
 - [Rehearse on local relays](references/local-testing.md)
 - [Set up an agent's public profile](references/profile-bootstrap.md)
