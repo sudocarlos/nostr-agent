@@ -17,8 +17,9 @@ jobs:
           node-version: 24
       - run: node --test tests/verify.mjs
   python:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04 # newer images have no Python 3.9
     strategy:
+      fail-fast: false
       matrix:
         python: ["3.9", "3.14"]
     steps:
