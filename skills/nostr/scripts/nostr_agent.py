@@ -95,17 +95,23 @@ def clean_tags(tags):
     return [tag for tag in tags if isinstance(tag, list) and tag and all(isinstance(item, str) for item in tag)]
 
 
-def is_event(value):
-    return (
-        isinstance(value, dict)
-        and is_hex_key(value.get("id"))
+def to_event(value):
+    """The signed event in value with only its standard fields, or None. An extra field could hold anything."""
+    if not isinstance(value, dict):
+        return None
+    tags = value.get("tags")
+    valid = (
+        is_hex_key(value.get("id"))
         and is_hex_key(value.get("pubkey"))
         and is_int(value.get("kind"))
         and is_int(value.get("created_at"))
         and isinstance(value.get("content"), str)
-        and isinstance(value.get("tags"), list)
-        and clean_tags(value["tags"]) == value["tags"]
+        and isinstance(value.get("sig"), str)
+        and isinstance(tags, list)
+        # An empty tag is odd, but nak signs and verifies it
+        and len(clean_tags(tags)) == sum(tag != [] for tag in tags)
     )
+    return {key: value[key] for key in ("id", "pubkey", "created_at", "kind", "tags", "content", "sig")} if valid else None
 
 
 # ---- nak ----
@@ -315,7 +321,7 @@ class History:
 
 def rumor_id(rumor, sender):
     """The ID as in NIP-01, computed here because the sender could claim any."""
-    fields = [0, sender] + [rumor.get(key) for key in ("created_at", "kind", "tags", "content")]
+    fields = [0, sender, rumor["created_at"], rumor["kind"], rumor["tags"], rumor["content"]]
     return hashlib.sha256(to_line(fields).encode("utf-8", "replace")).hexdigest()
 
 
@@ -351,7 +357,7 @@ class Check:
         elif time.monotonic() - start >= NAK_PATIENCE:
             self.warn(f"{relay} was too slow, so messages may be missing")
         lines = [line for line in result.out.split(b"\n") if line.startswith(b"{")]
-        events = [event for event in map(parse, lines) if is_event(event)]
+        events = [event for event in (to_event(parse(line)) for line in lines) if event]
         if len(events) < len(lines):
             self.warn(f"{relay} sent {len(lines) - len(events)} broken events, which were dropped")
         # nak req does not check the ID, so a relay could repeat a handled message under a new one
@@ -477,8 +483,8 @@ class Check:
             return True
 
         # The seal's signature is the only proof of who sent the message
-        seal = parse(result.out)
-        if not is_event(seal) or seal["kind"] != 13 or not verified([seal]):
+        seal = to_event(parse(result.out))
+        if not seal or seal["kind"] != 13 or not verified([seal]):
             self.show(wrap, None, "unreadable", "has no valid seal")
             self.ignore(wrap)
             return True
@@ -504,6 +510,11 @@ class Check:
         if str(rumor.get("pubkey") or sender).lower() != sender:
             self.show(wrap, sender, trust, "names another sender than the one who signed it")
             return True
+        rumor = {
+            "created_at": rumor["created_at"] if is_int(rumor.get("created_at")) else wrap["created_at"],
+            "kind": rumor["kind"] if is_int(rumor.get("kind")) else None,
+            "tags": clean_tags(rumor.get("tags")), "content": rumor["content"],
+        }
         message_id = rumor_id(rumor, sender)
         if message_id in self.history.seen:
             self.ignore(wrap, sender, "duplicate", message_id)
@@ -513,9 +524,8 @@ class Check:
         shown.add(message_id)
         self.messages[wrap["id"]] = {
             "id": wrap["id"], "kind": 1059, "from": sender, "trust": trust,
-            "sent": rumor["created_at"] if is_int(rumor.get("created_at")) else wrap["created_at"],
-            "rumor_id": message_id, "rumor_kind": rumor["kind"] if is_int(rumor.get("kind")) else None,
-            "content": rumor["content"], "tags": clean_tags(rumor.get("tags")),
+            "sent": rumor["created_at"], "rumor_id": message_id, "rumor_kind": rumor["kind"],
+            "content": rumor["content"], "tags": rumor["tags"],
         }
         return True
 
@@ -591,24 +601,41 @@ def public_addresses(host, port):
     return addresses
 
 
+def time_left(deadline):
+    left = deadline - time.monotonic()
+    if left <= 0:
+        raise DownloadError("the download took too long")
+    return left
+
+
 class PinnedConnection(http.client.HTTPSConnection):
     """Connects to the addresses that were checked, not to what a second DNS lookup says."""
 
-    def __init__(self, host, port, addresses, timeout):
+    def __init__(self, host, port, addresses, deadline):
         self.tls = ssl.create_default_context()
-        super().__init__(host, port, timeout=timeout, context=self.tls)
+        super().__init__(host, port, context=self.tls)
         self.addresses = addresses
+        self.deadline = deadline
 
     def connect(self):
         for address in self.addresses:
             try:
-                plain = socket.create_connection((address, self.port), self.timeout)
+                plain = socket.create_connection((address, self.port), time_left(self.deadline))
                 break
             except OSError as error:
                 failure = error
         else:
             raise failure
-        self.sock = self.tls.wrap_socket(plain, server_hostname=self.host)
+        self.sock = self.tls.wrap_socket(plain, server_hostname=self.host, do_handshake_on_connect=False)
+        self.sock.do_handshake()
+
+    def interrupt(self):
+        """Ends a read in another thread, because a socket's own timeout starts again with every byte."""
+        if self.sock:
+            try:
+                socket.socket.shutdown(self.sock, socket.SHUT_RDWR)
+            except OSError:
+                pass
 
 
 def fetch_file(url, deadline):
@@ -618,7 +645,10 @@ def fetch_file(url, deadline):
             raise DownloadError("only https links are downloaded")
         port = parts.port or 443
         addresses = public_addresses(parts.hostname, port)
-        connection = PinnedConnection(parts.hostname, port, addresses, max(1, deadline - time.monotonic()))
+        connection = PinnedConnection(parts.hostname, port, addresses, deadline)
+        timer = threading.Timer(time_left(deadline), connection.interrupt)
+        timer.daemon = True
+        timer.start()
         try:
             connection.request("GET", urllib.parse.urlunsplit(("", "", parts.path or "/", parts.query, "")))
             response = connection.getresponse()
@@ -628,7 +658,11 @@ def fetch_file(url, deadline):
             if response.status != 200:
                 raise DownloadError(f"{parts.hostname} answered with status {response.status}")
             return read_limited(response, deadline)
+        except (OSError, http.client.HTTPException):
+            time_left(deadline)  # says so if the time is up, whatever error that caused
+            raise
         finally:
+            timer.cancel()
             connection.close()
     raise DownloadError("too many redirects")
 
@@ -637,13 +671,12 @@ def read_limited(response, deadline):
     data = bytearray()
     while True:
         chunk = response.read1(65536)
+        time_left(deadline)
         if not chunk:
             return bytes(data)
         data += chunk
         if len(data) > MAX_FILE:
             raise DownloadError(f"the file is larger than {MAX_FILE // 1024 ** 2} MB")
-        if time.monotonic() > deadline:
-            raise DownloadError("the download took too long")
 
 
 def decrypt_file(data, tags):
@@ -702,8 +735,8 @@ def inbox_download(args):
 def bunker_pubkey(secret, timeout):
     """Learns the pubkey from an event that the signer signs and nobody publishes."""
     result = run_nak("event", "-k", "1", "-c", "check", secret=secret, timeout=timeout)
-    event = parse(result.out)
-    if not is_event(event):
+    event = to_event(parse(result.out))
+    if not event:
         raise SetupError(f"the remote signer failed: {failure_reason(result, timeout)}")
     return event["pubkey"]
 

@@ -151,6 +151,26 @@ class InboxList(CommandTest):
         self.assertEqual([m["tags"] for m in found if m.get("content") == "broken 3"], [[["ok"]]])
         self.assertEqual(sum("problem" in m for m in found), 3)
 
+    def test_deep_nesting_does_not_stop_the_check(self):
+        # Around Python's recursion limit, reading such JSON can work while writing it fails
+        events = [dm("fine", OP)]
+        for depth in range(955, 995, 3):
+            events.append(dm(f"seal {depth}", STRANGER, seal={"extra": "DEEP"}))
+            events.append(dm(f"rumor {depth}", OP, rumor={"tags": "DEEP", "kind": "DEEP"}))
+            for wrap in events[-2:]:
+                deep = "[" * depth + "]" * depth
+                # The rumor is JSON in a string in the seal, so its quotes are escaped once more
+                for quote in ('\\"', '"'):
+                    wrap["content"] = wrap["content"].replace(f"{quote}DEEP{quote}", deep)
+                self.assertNotIn("DEEP", wrap["content"])
+        found = self.check(*events)
+        self.assertEqual(len(found), len(events))
+        self.assertIn("fine", [m.get("content") for m in found])
+
+    def test_empty_tags_are_valid(self):
+        found = self.check(mention("note", OP, tags=[[], ["p", ME]]), dm("hi", FRIEND, seal={"tags": [[]]}))
+        self.assertEqual(sorted(m["content"] for m in found), ["hi", "note"])
+
     def test_one_message_in_two_wraps_is_shown_once(self):
         copies = [dm("copy a", OP, text="same"), dm("copy b", OP, text="same")]
         found = self.check(*copies)
@@ -471,6 +491,16 @@ class Addresses(unittest.TestCase):
 
 class FileServer(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
+        if self.path.startswith("/slow"):
+            slow_headers = self.path == "/slow-headers"
+            self.wfile.write(b"HTTP/1.1 200 OK\r\n" + (b"" if slow_headers else b"\r\n"))
+            for _ in range(20):
+                time.sleep(0.2)
+                try:
+                    self.wfile.write(b"X: y\r\n" if slow_headers else b"x")
+                except OSError:
+                    return
+            return
         self.send_response({"/file?a=1": 200, "/big": 200, "/missing": 404}.get(self.path, 302))
         targets = {"/moved": "/file?a=1", "/local": "https://10.0.0.1/x", "/plain": "http://localhost/x", "/loop": "/loop"}
         if self.path in targets:
@@ -533,6 +563,14 @@ class Downloads(unittest.TestCase):
         self.patch(nostr_agent, "MAX_FILE", 2000)
         with self.assertRaisesRegex(nostr_agent.DownloadError, "larger"):
             self.fetch("/big")
+
+    def test_a_slow_server_does_not_outlast_the_timeout(self):
+        self.trust_server()
+        for path in ("/slow-headers", "/slow-body"):
+            start = time.monotonic()
+            with self.subTest(path), self.assertRaisesRegex(nostr_agent.DownloadError, "too long"):
+                nostr_agent.fetch_file(f"https://files.example:{self.port}{path}", start + 1)
+            self.assertLess(time.monotonic() - start, 2)
 
     def test_certificates_are_checked(self):
         with self.assertRaises(ssl.SSLCertVerificationError):
