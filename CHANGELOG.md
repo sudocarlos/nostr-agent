@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Breaking changes
+- `scripts/nostr_agent.py inbox list` replaces `scripts/inbox.sh`, with the same options, output fields and history. Change scheduled tasks that name the old script. It needs Python 3.9+, and no packages.
+
+### Added
+- `nostr_agent.py inbox download` fetches and decrypts a picture or other file that the operator or an allowlisted sender sent by DM.
+- `nostr_agent.py allowlist remove` takes a sender off the allowlist.
+- `identity create`, `allowlist add`, `inbox draft` and `inbox mark` replace the long `jq` recipes. Commands that write a file have `--dry-run`.
+
+### Changed
+- `jq` is no longer needed.
+- The inbox check asks relays at the same time, and no longer writes decrypted DMs to temporary files.
+
+### Fixed
+- A DM that arrives in two gift wraps shows up once.
+- A DM whose text names another sender than the one who signed it shows a `problem` and no text. Before, it showed the text, with the right sender.
+
 ## [0.7.2] - 2026-12-22
 
 ### Changed

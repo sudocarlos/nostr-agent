@@ -13,7 +13,7 @@ It covers:
 - publishing repos, issues and pull requests on Nostr
 - searching for existing Nostr projects before planning or building a tool
 - security for Nostr clients
-- an agent's own identity, checking its mentions and DMs, and replying
+- an agent's own identity, checking its mentions and DMs, opening pictures sent to it, and replying
 
 ## Prerequisites
 
@@ -22,7 +22,7 @@ It covers:
   curl -sSL https://raw.githubusercontent.com/fiatjaf/nak/master/install.sh | sh
   ```
 - **`ngit`** and `git-remote-nostr` for git work, tested with v3.3.0. See [ngit.dev](https://ngit.dev).
-- **`jq`** 1.6+ for editing events, checking the inbox and replying.
+- **Python** 3.9+ for the agent's own identity, inbox and replies, and for editing events. No packages are needed.
 - **Node.js 20+** for the OpenCode plugin and the tests.
 - **[nostrbook-mcp](https://gitlab.com/soapbox-pub/nostrbook/-/blob/main/docs/mcp.md)** for looking up NIPs. The skill falls back to GitHub without it. It needs Node.js 24+, is licensed under AGPL-3.0, and contacts nostrbook.dev, GitHub and Nostr relays.
   ```sh
@@ -49,6 +49,7 @@ For Hermes, `hermes skills tap add sudocarlos/nostr-agent` only adds a search so
 
 ```sh
 node --test tests/verify.mjs
+python3 -m unittest discover -s tests
 ```
 
 `tests/recipes.sh` runs the documented recipes on local relays with throwaway keys. It needs `nak`, `ngit` and `jq`.
