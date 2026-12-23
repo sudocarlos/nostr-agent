@@ -122,6 +122,14 @@ The two hashes must match. Servers expect the `Authorization: Nostr <token>` hea
 
 See [NIP-44 encryption and NIP-59 gift wrapping](nip44-59-encryption.md) for commands, peer selection and private drafts.
 
+## NIPs mirror
+
+If GitHub is down, use this unofficial mirror:
+
+```sh
+nak git cat https://git.sprovoost.nl/npub1agt9lzaq36qkszgudec5v3txfadpxs8g72d657hw273k9sxw8zesxw7sef/nips.git 34.md
+```
+
 ## Useful utilities
 
 - `nak fetch <nevent|npub|nip05|nostr:...>` — resolves with embedded relay hints and outbox DB.

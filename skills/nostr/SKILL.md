@@ -1,7 +1,7 @@
 ---
 name: nostr
 version: 1.0.0
-description: Use for any Nostr task. Covers keys and identity (npub, nsec, bunker), signing and publishing events, relays, profiles, NIP and event-kind lookup, direct messages, NIP-05, encryption, zaps and wallet connect (NWC), Blossom uploads, Nostr git repos, issues and pull requests (ngit, NIP-34, GRASP), finding existing Nostr projects, checking mentions and DMs, and building or reviewing Nostr clients, relays or Go code. Load it before you touch a Nostr key, sign, publish or handle a payment, because it holds the safety rules.
+description: Use for any Nostr task. Covers keys and identity (npub, nsec, bunker), signing and publishing events, relays, profiles, NIP and event-kind lookup, direct messages, NIP-05, encryption, zaps and wallet connect (NWC), Blossom uploads, Nostr git repos, issues and pull requests (ngit, NIP-34, GRASP), searching the ngit index for existing Nostr projects before planning or building a Nostr tool or feature, checking mentions and DMs, and building or reviewing Nostr clients, relays or Go code. Load it before you touch a Nostr key, sign, publish or handle a payment, because it holds the safety rules.
 author: sudocarlos
 license: MIT
 tags: "nostr, nips, relays, keys, security, dms, zaps, blossom, git, ngit, nak"
@@ -24,15 +24,13 @@ tags: "nostr, nips, relays, keys, security, dms, zaps, blossom, git, ngit, nak"
 
 Never cite a NIP or event kind from memory. Use the nostrbook MCP tools `read_nips_index` and `read_nip`, and `nak kind <n>` for tag schemas. The NIP text wins if they disagree. Do not build on NIPs marked `unrecommended`.
 
-Without the MCP server, read `https://github.com/nostr-protocol/nips`. If GitHub is down, use this unofficial mirror:
+Without the MCP server, read `https://github.com/nostr-protocol/nips` or its unofficial [mirror](references/nak.md#nips-mirror).
 
-```sh
-nak git cat https://git.sprovoost.nl/npub1agt9lzaq36qkszgudec5v3txfadpxs8g72d657hw273k9sxw8zesxw7sef/nips.git 34.md
-```
+## Search existing projects before planning
 
-## Scout before building
+Before planning or building a new or replacement Nostr tool, script or feature, even from a plan written elsewhere, search the ngit index, then GitHub and GitLab. Skip only bug fixes, docs and small edits. Add an **Existing projects searched** line to the plan or your reply with the search terms, the closest matches with URL, license and recent activity, and whether to adopt, adapt or build new. If you didn't search, write "Not searched" and why.
 
-Search one keyword at a time and combine the results. Fall back to `wss://relay.ngit.dev`, then search GitHub and GitLab. Check the license, and never run unreviewed code.
+Search one keyword at a time and combine the results. Fall back to `wss://relay.ngit.dev`. Never run unreviewed code.
 
 ```sh
 nak req -k 30617 --search wallet -l 50 wss://index.ngit.dev < /dev/null
@@ -40,7 +38,7 @@ nak req -k 30617 --search wallet -l 50 wss://index.ngit.dev < /dev/null
 
 ## Git
 
-Host Nostr projects with `ngit` on two or more GRASP servers unless the user asks for GitHub or GitLab. Read only the help page you need: `ngit issue|pr|repo|sync --help`, or `ngit --help` for anything else. `--signer` works for `ngit` only; `git` needs `-c nostr.signer`.
+Host Nostr projects with `ngit` on two or more GRASP servers unless the user asks for GitHub or GitLab. Read only the help you need: `ngit [issue|pr|repo|sync] --help`. `--signer` works for `ngit` only; `git` needs `-c nostr.signer`.
 
 ```sh
 ngit --signer nostr-agent init --name "My project" --description "What it does" \
@@ -60,19 +58,17 @@ Publish to a few healthy relays, then read the event back from each one ([DMs di
 
 ## References
 
-Read the one file that fits the task.
+Read only the file that fits the task:
 
-| Task | File |
-|---|---|
-| Agent keys, `ngit` login, checking the inbox and replying | [identity.md](references/identity.md) |
-| `nak` recipes and traps | [nak.md](references/nak.md) |
-| Rehearse on local relays with a throwaway key | [local-testing.md](references/local-testing.md) |
-| Set up an agent's public profile | [profile-bootstrap.md](references/profile-bootstrap.md) |
-| Build or review a client UI, or query trusted events | [security.md](references/security.md) |
-| Direct messages and NIP-05 | [dms.md](references/dms.md) |
-| Encryption and gift wraps | [nip44-59-encryption.md](references/nip44-59-encryption.md) |
-| Zaps and wallet connect | [zaps-nwc.md](references/zaps-nwc.md) |
-| Blossom server security | [blossom-security.md](references/blossom-security.md) |
-| Find out which relays people use | [relay-usage-audit.md](references/relay-usage-audit.md) |
-| Test whether a relay accepts writes | [relay-write-policy.md](references/relay-write-policy.md) |
-| Move Go code to `fiatjaf.com/nostr` | [fiatjaf-nostr-go-migration.md](references/fiatjaf-nostr-go-migration.md) |
+- [Agent keys, `ngit` login, inbox and replies](references/identity.md)
+- [`nak` recipes and traps](references/nak.md)
+- [Rehearse on local relays](references/local-testing.md)
+- [Set up an agent's public profile](references/profile-bootstrap.md)
+- [Build or review a client UI, or query trusted events](references/security.md)
+- [Direct messages and NIP-05](references/dms.md)
+- [Encryption and gift wraps](references/nip44-59-encryption.md)
+- [Zaps and wallet connect](references/zaps-nwc.md)
+- [Blossom server security](references/blossom-security.md)
+- [See which relays people use](references/relay-usage-audit.md)
+- [Test if a relay accepts writes](references/relay-write-policy.md)
+- [Move Go code to `fiatjaf.com/nostr`](references/fiatjaf-nostr-go-migration.md)
