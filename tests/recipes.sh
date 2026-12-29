@@ -281,7 +281,7 @@ signer_recipes() (
 )
 
 ngit_recipes() (
-  setup ngit "$((BASE_PORT + 4)) --grasp" "$((BASE_PORT + 5)) --grasp"
+  setup ngit "$((BASE_PORT + 4)) --grasp --blossom" "$((BASE_PORT + 5)) --grasp"
   A=ws://127.0.0.1:$((BASE_PORT + 4)) B=ws://127.0.0.1:$((BASE_PORT + 5))
   export NGITTEST=TRUE NGIT_SECRET_STORAGE=file NGIT_GRASP_DEFAULT_SET="$A;$B" NGIT_RELAY_TIMEOUT_SECS=5 NGIT_RELAY_CONNECT_TIMEOUT_SECS=2
   export NGIT_RELAY_DEFAULT_SET=$A NGIT_RELAY_BLASTER_SET=$A NGIT_RELAY_SIGNER_FALLBACK_SET=$A NGIT_RELAY_ANNOUNCEMENT_INDEXER_SET=$A
@@ -333,6 +333,44 @@ ngit_recipes() (
   push rehearsal origin main >/dev/null 2>&1
   same "pushing the merge publishes its status" "$(count -k 1631 -t e="$PR")" 2
   check "both servers have the merge" servers_match
+
+  mkdir -p site/docs; echo home > site/index.html; echo page > site/docs/page.html
+  : > site/empty.css; echo x > site/CNAME; ln -s index.html site/link.html
+  FILL="s#<build-dir>#site#g; s#<owner-npub>#$NPUB#; s#<site-id>#docs#; s#<alias>#rehearsal#; s#<title>#T#; s#<description>#D#; s#nostr://<npub>/<relay-host>/<repo>#$(git remote get-url origin)#; s#https://<server>#${A/ws/http}#; s#wss://<relay-1>#$A#; s#wss://<relay-2>#$B#"
+  same "the build check lists troublesome files" "$(doc nsites.md 'find <build-dir>' "$FILL" | sort | tr '\n' ' ')" "site/CNAME site/empty.css site/link.html "
+  rm site/empty.css site/link.html
+  same "a file without an extension stops the publish" "$(doc nsites.md 'nsite publish' "$FILL" 2>/dev/null | jq -r .error.message)" "nsite file paths must end with a filename extension"
+  rm site/CNAME
+  # nak answers HTTP 500 for a file it does not have, so ngit cannot upload to it
+  same "a failed upload is reported" "$(doc nsites.md 'nsite publish' "$FILL" 2>/dev/null | jq -c '[.command_status, .result, (.error.details.blobs | length)]')" '["error",null,2]'
+  same "a failed upload publishes no manifest" "$(count -k 35128)" 0
+  for file in site/index.html site/docs/page.html; do as ../owner.key nak blossom upload -s "${A/ws/http}" "$file" < /dev/null >/dev/null 2>&1; done
+  same "ngit nsite publish reaches both relays" "$(doc nsites.md 'nsite publish' "$FILL" 2>/dev/null | jq -c '[.command_status, .result.changed, .result.kind, .result.blossom.problems, [.result.publication.relays[].status]]')" '["ok",true,35128,[],["accepted","accepted"]]'
+  same "an unchanged site is not published again" "$(doc nsites.md 'nsite publish' "$FILL" 2>/dev/null | jq -c .result.changed)" false
+  same "the current manifest shows its settings" "$(doc nsites.md 'nak req -k 35128' "$FILL" 2>/dev/null | grep -c "'title', 'T'\|'description', 'D'\|'relay', '$A'\|'relay', '$B'")" 4
+  # readback [sed edits]: the documented read-back without event IDs and error texts, then its exit code
+  readback() { doc nsites.md nsite-check "${1:-} $FILL" 2>/dev/null | sed -E 's/ ([0-9a-f]{64}|HTTP Error.*)?$//' | tr '\n' ' '; echo "${PIPESTATUS[0]}"; }
+  same "the site read-back passes" "$(readback)" "ok $A ok $B 0"
+  same "the site read-back names a relay without the site" "$(readback "s#wss://<relay-2>#ws://127.0.0.1:9#;")" "ok $A MISSING ws://127.0.0.1:9 The relays have different versions 1"
+  echo changed > site/index.html
+  same "the site read-back notices an old version and a missing file" "$(readback)" "DIFFERENT $A DIFFERENT $B BAD FILE ${A/ws/http} /index.html 1"
+  echo home > site/index.html
+  site_on_a() { own nsite publish site "$@" --blossom-server "${A/ws/http}" --relay "$A" --json 2>/dev/null; }
+  same "without --id it is the root site" "$(site_on_a | jq -c .result.kind)" 15128
+  same "the read-back works for a root site" "$(readback "s#<site-id>#\"\"#; s#wss://<relay-2>##;")" "ok $A 0"
+  mkdir .nsite; echo '{"id": "cfg"}' > .nsite/config.json
+  same "an id in the config makes a named site, unless --no-config is set" "$(site_on_a | jq -c .result.identifier) $(site_on_a --no-config --title Root | jq -c .result.kind)" '"cfg" 15128'
+  rm -r .nsite
+  site_on_a --id copy --fallback /index.html >/dev/null
+  same "the current manifest shows a fallback page" "$(doc nsites.md 'nak req -k 35128' "s#<site-id>#copy#; $FILL" 2>/dev/null | grep -c "'path', '/404.html'")" 1
+  site_on_a --id copy >/dev/null
+  same "an update without --fallback loses the page" "$(doc nsites.md 'nak req -k 35128' "s#<site-id>#copy#; $FILL" 2>/dev/null | grep -c "'/404.html'")" 0
+  site_on_a --id copy --relay ws://127.0.0.1:9 >/dev/null
+  same "rerunning the same command does not repair a relay that missed the site" "$(site_on_a --id copy --relay ws://127.0.0.1:9 | jq -c '[.command_status, .result.changed, .result.publication.relays]')" '["ok",false,[]]'
+  doc nsites.md 'wss://<good-relay>' "s#<site-id>#copy#; s#wss://<good-relay>#$A#; s#wss://<missing-relay>#$B#; $FILL" >/dev/null 2>&1
+  same "copying the signed manifest repairs a relay" "$(count -k 35128 -d copy)" 2
+  site_on_a --id docs --title New >/dev/null
+  same "the site read-back notices relays with different titles" "$(readback)" "ok $A ok $B The relays have different versions 1"
 
   kill "${pids[1]}"; wait "${pids[1]}" 2>/dev/null
   commit "one server down"

@@ -28,6 +28,7 @@ IFS= read -r NOSTR_SECRET_KEY < test.key
 - **Missing writes and stale copies:** start a second relay on another port, publish to one of them and [read back](nak.md#read-back) from both.
 - **NIP-42 authentication:** add `--auth` to `nak serve`, then compare `nak event` with `nak event --auth`.
 - **Blossom uploads:** add `--blossom` and use `http://127.0.0.1:10547` as the server.
+- **Static sites:** `ngit nsite publish` cannot upload to `nak serve --blossom`, which answers HTTP 500 for a file it does not have. Store the build files with `nak blossom upload` first, then [publish](nsites.md#publish) with the loopback server and relays, after the [ngit setup](#rehearse-ngit) below.
 
 ## Rehearse ngit
 

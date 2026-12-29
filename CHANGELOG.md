@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- [nsites.md](skills/nostr/references/nsites.md): publish or update a static site (NIP-5A) with `ngit nsite publish`, choose the right signer, and check the result on every relay and server. `nak nsite upload` is only a fallback.
+- How to rehearse a site on local relays.
+
 ## [0.8.0] - 2026-12-23
 
 ### Breaking changes
