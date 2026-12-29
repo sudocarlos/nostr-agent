@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.10.0] - 2026-12-28
+
+### Added
+- [containers.md](skills/nostr/references/containers.md): publish OCI container images for `ncontainer.io` (kind `30624` + Blossom) with `ngit container publish`, verify manifests and blobs with streaming SHA-256 read-back, and fall back to `nak` + Blossom when there is no NIP-34 git repository.
+
 ## [0.9.0] - 2026-12-28
 
 ### Added
