@@ -372,6 +372,57 @@ ngit_recipes() (
   site_on_a --id docs --title New >/dev/null
   same "the site read-back notices relays with different titles" "$(readback)" "ok $A ok $B The relays have different versions 1"
 
+  make_oci() {
+    python3 -c '
+import hashlib, json, pathlib, sys
+root, tag, payload = pathlib.Path(sys.argv[1]), sys.argv[2], sys.argv[3].encode()
+blobs = root / "blobs" / "sha256"
+blobs.mkdir(parents=True, exist_ok=True)
+(root / "oci-layout").write_text(json.dumps({"imageLayoutVersion": "1.0.0"}))
+h = lambda b: hashlib.sha256(b).hexdigest()
+ld = h(payload); (blobs / ld).write_bytes(payload)
+cfg = json.dumps({"architecture": "amd64", "os": "linux", "rootfs": {"type": "layers", "diff_ids": ["sha256:" + ld]}}, separators=(",", ":")).encode()
+cd = h(cfg); (blobs / cd).write_bytes(cfg)
+man = json.dumps({"schemaVersion": 2, "mediaType": "application/vnd.oci.image.manifest.v1+json", "config": {"mediaType": "application/vnd.oci.image.config.v1+json", "digest": "sha256:" + cd, "size": len(cfg)}, "layers": [{"mediaType": "application/vnd.oci.image.layer.v1.tar", "digest": "sha256:" + ld, "size": len(payload)}]}, separators=(",", ":")).encode()
+md = h(man); (blobs / md).write_bytes(man)
+(root / "index.json").write_text(json.dumps({"schemaVersion": 2, "mediaType": "application/vnd.oci.image.index.v1+json", "manifests": [{"mediaType": "application/vnd.oci.image.manifest.v1+json", "digest": "sha256:" + md, "size": len(man), "annotations": {"org.opencontainers.image.ref.name": tag}}]}))' "$1" "$2" "$3"
+  }
+  make_oci oci latest "layer-one"
+  CFILL="/<server-2>/d; s#<alias>#rehearsal#g; s#<repo>#demoimg#g; s#<layout-dir>#oci#g; s#<owner-npub>#$NPUB#g; s#<title>#Demo Image#g; s#<description>#Test image#g; s#https://<source-url>#https://example.com/demo#g; s#https://<server-1>#${A/ws/http}#g; s#wss://<relay-1>#$A#g; s#wss://<relay-2>#$B#g"
+  same "a failed container upload is reported" "$(doc containers.md 'container publish' "$CFILL" 2>/dev/null | jq -c '[.command_status, .error.code, .result]')" '["error","blossom_upload_failed",null]'
+  same "a failed container upload publishes no event" "$(count -k 30624 -d demoimg)" 0
+  as ../owner.key doc containers.md 'nak blossom upload' "$CFILL" >/dev/null 2>&1
+  same "ngit container publish reaches both relays" "$(doc containers.md 'container publish' "$CFILL" 2>/dev/null | jq -c '[.command_status, ([.result.relays[].accepted] | all), [.result.tags[].name]]')" '["ok",true,["latest"]]'
+  creadback() { doc containers.md container-check "${1:-} $CFILL" 2>/dev/null | sed -E 's/ [0-9a-f]{64}$//' | tr '\n' ' '; echo "${PIPESTATUS[0]}"; }
+  same "the container read-back passes" "$(creadback)" "ok $A ok $B 0"
+  same "the container read-back notices a missing relay" "$(creadback "s#wss://<relay-2>#ws://127.0.0.1:9#;")" "ok $A MISSING ws://127.0.0.1:9 1"
+  make_oci oci2 v1 "layer-two"
+  as ../owner.key doc containers.md 'nak blossom upload' "s#<layout-dir>#oci2#g; $CFILL" >/dev/null 2>&1
+  sleep 1
+  same "ngit container publish merges tags by default" "$(own container publish demoimg --layout oci2 --blossom-server "${A/ws/http}" --relay "$A" --relay "$B" --json 2>/dev/null | jq -c '[.result.tags[].name] | sort')" '["latest","v1"]'
+  sleep 1
+  same "ngit container publish --replace drops older tags" "$(own container publish demoimg --layout oci2 --blossom-server "${A/ws/http}" --relay "$A" --relay "$B" --replace --json 2>/dev/null | jq -c '[.result.tags[].name]')" '["v1"]'
+  mkdir -p .ngit
+  printf 'schema: 1\npublication:\n  blossom_servers: [%s]\n  relays: [%s, %s]\ncontainers:\n  demoimg:\n    layout: oci2\n    source: https://example.com/demo\n' "${A/ws/http}" "$A" "$B" > .ngit/containers.yaml
+  sleep 1
+  same ".ngit/containers.yaml supplies publish settings" "$(own container publish demoimg --json 2>/dev/null | jq -c '[.command_status, [.result.tags[].name]]')" '["ok",["v1"]]'
+  rm -rf .ngit
+  own container publish demoimg2 --layout oci2 --blossom-server "${A/ws/http}" --relay "$A" --json >/dev/null 2>&1
+  doc containers.md 'wss://<good-relay>' "s#<repo>#demoimg2#g; s#wss://<good-relay>#$A#g; s#wss://<missing-relay>#$B#g; $CFILL" >/dev/null 2>&1
+  same "copying the signed container event repairs a relay" "$(count -k 30624 -d demoimg2)" 2
+  make_oci oci3 standalone "layer-three"
+  as ../owner.key doc containers.md 'nak blossom upload' "s#<layout-dir>#oci3#g; $CFILL" >/dev/null 2>&1
+  as ../owner.key doc containers.md 'draft.json' "s#<layout-dir>#oci3#g; s#<repo>#soloimg#g; $CFILL" >/dev/null 2>&1
+  same "nak fallback publishes a valid kind 30624 event" "$(creadback "s#<repo>#soloimg#g;")" "ok $A ok $B 0"
+  sleep 1
+  as ../owner.key doc containers.md 'draft.json' "s#<layout-dir>#oci3#g; s#<repo>#soloimg#g; s#<title>#Updated#g; s#wss://<relay-2>##g; $CFILL" >/dev/null 2>&1
+  same "the container read-back notices relays with different versions" "$(creadback "s#<repo>#soloimg#g;")" "ok $A ok $B The relays have different versions 1"
+  make_oci oci4 missing "layer-four"
+  as ../owner.key doc containers.md 'draft.json' "s#<layout-dir>#oci4#g; s#<repo>#badimg#g; $CFILL" >/dev/null 2>&1
+  bad_out=$(doc containers.md container-check "s#<repo>#badimg#g; $CFILL" 2>/dev/null); bad_rc=$?
+  same "the container read-back notices a missing blob" "$(printf '%s\n' "$bad_out" | grep -c '^BAD BLOB ') $bad_rc" "1 1"
+  rm -rf oci oci2 oci3 oci4 draft.json
+
   kill "${pids[1]}"; wait "${pids[1]}" 2>/dev/null
   commit "one server down"
   check "git push exits 0 with a server down" push rehearsal origin main

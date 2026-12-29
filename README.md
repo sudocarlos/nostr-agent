@@ -12,6 +12,7 @@ It covers:
 - NIP lookup, relays, profiles, encryption, direct messages, zaps and Blossom
 - publishing repos, issues and pull requests on Nostr
 - publishing static websites (nsites)
+- publishing OCI container images (`ncontainer.io`)
 - searching for existing Nostr projects before planning or building a tool
 - security for Nostr clients
 - an agent's own identity, checking its mentions and DMs, opening pictures sent to it, and replying

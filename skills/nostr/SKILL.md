@@ -1,7 +1,7 @@
 ---
 name: nostr
 version: 1.0.0
-description: Use for any Nostr task. Covers keys and identity (npub, nsec, bunker), signing and publishing events, relays, profiles, NIP and event-kind lookup, direct messages, NIP-05, encryption, zaps and wallet connect (NWC), Blossom uploads, static sites (nsite, NIP-5A) to publish a website, Nostr git repos, issues and pull requests (ngit, NIP-34, GRASP), searching for existing Nostr projects before planning or building a tool or feature, checking mentions and DMs, and building or reviewing Nostr clients, relays or Go code. Load it before you touch a Nostr key, sign, publish or handle a payment, because it holds the safety rules.
+description: Use for any Nostr task. Covers keys and identity (npub, nsec, bunker), signing and publishing events, relays, profiles, NIP and event-kind lookup, direct messages, NIP-05, encryption, zaps and wallet connect (NWC), Blossom uploads, static sites (nsite, NIP-5A), OCI container images (ncontainer.io), Nostr git repos, issues and pull requests (ngit, NIP-34, GRASP), searching existing Nostr projects before building, checking mentions and DMs, and building or reviewing Nostr clients, relays or Go code. Load it before you touch a Nostr key, sign, publish or handle a payment, because it holds the safety rules.
 author: sudocarlos
 license: MIT
 tags: "nostr, nips, relays, keys, security, dms, zaps, blossom, git, ngit, nak"
@@ -9,7 +9,7 @@ tags: "nostr, nips, relays, keys, security, dms, zaps, blossom, git, ngit, nak"
 
 # Nostr
 
-`nak` does protocol work, `ngit` does git work and publishes sites. Check both with `--version` first, and ask before installing either.
+`nak` does protocol work, `ngit` does git work and publishes sites and containers. Check both with `--version` first, and ask before installing either.
 
 ## Safety
 
@@ -28,7 +28,7 @@ Without the MCP server, read `https://github.com/nostr-protocol/nips` or its uno
 
 ## Search existing projects before planning
 
-Before planning or building a new or replacement Nostr tool, script or feature, even from a plan written elsewhere, search the ngit index, then GitHub and GitLab. Skip only bug fixes, docs and small edits. Add an **Existing projects searched** line to the plan or reply: search terms, closest matches with URL, license and recent activity, and whether to adopt, adapt or build new. If you didn't search, write "Not searched" and why.
+Before planning or building a new or replacement Nostr tool, script or feature (even from an external plan), search the ngit index, GitHub and GitLab. Skip only bug fixes, docs and small edits. Add **Existing projects searched** to the plan or reply: terms, closest matches (URL, license, activity), and adopt/adapt/build new, or "Not searched" and why.
 
 Search one keyword at a time and combine the results. Fall back to `wss://relay.ngit.dev`. Never run unreviewed code.
 
@@ -38,7 +38,7 @@ nak req -k 30617 --search wallet -l 50 wss://index.ngit.dev < /dev/null
 
 ## Git
 
-Host Nostr projects with `ngit` on two or more GRASP servers unless asked for GitHub or GitLab. Read the help you need: `ngit [issue|pr|repo|sync|nsite] --help`. `--signer` is for `ngit`; `git` needs `-c nostr.signer`.
+Host Nostr projects with `ngit` on two or more GRASP servers unless asked for GitHub or GitLab. Read the help you need: `ngit [issue|pr|repo|sync|nsite|container] --help`. `--signer` is for `ngit`; `git` needs `-c nostr.signer`.
 
 ```sh
 ngit --signer nostr-agent init --name "My project" --description "What it does" \
@@ -56,7 +56,7 @@ git ls-remote https://<grasp-server>/<npub>/<repo>.git refs/heads/main
 
 Publish a website with `ngit nsite publish`, not `nak nsite upload`.
 
-Publish to a few healthy relays, then read the event back from each one ([DMs differ](references/dms.md#delivery--security-rules)). Add `< /dev/null` to `nak req`, and to `nak event` when you build the event from flags: with a pipe on stdin they do nothing and exit 0. Fetch the newest profile, follow list or relay list before replacing it, and keep its other fields.
+Publish to healthy relays and read back from each ([DMs differ](references/dms.md#delivery--security-rules)). Add `< /dev/null` to `nak req`, and to `nak event` with flags: a piped stdin makes them no-op and exit 0. Fetch the newest profile, follow list or relay list before replacing it, and keep its other fields.
 
 ## References
 
@@ -65,6 +65,7 @@ Read only the file you need:
 - [Agent keys, `ngit` login, inbox and replies](references/identity.md)
 - [`nak` recipes and traps](references/nak.md)
 - [Publish or update a static site](references/nsites.md)
+- [Publish an OCI container image](references/containers.md)
 - [Rehearse on local relays](references/local-testing.md)
 - [Set up an agent's public profile](references/profile-bootstrap.md)
 - [Build or review a client UI, or query trusted events](references/security.md)
