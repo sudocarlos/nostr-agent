@@ -24,7 +24,9 @@ tags: "nostr, nips, relays, keys, security, dms, zaps, blossom, git, ngit, nak"
 
 Never cite a NIP or event kind from memory. Use the nostrbook MCP tools `read_nips_index` and `read_nip`, and `nak kind <n>` for tag schemas. The NIP text wins if they disagree. Do not build on NIPs marked `unrecommended`.
 
-Without the MCP server, read `https://github.com/nostr-protocol/nips` or its unofficial [mirror](references/nak.md#nips-mirror).
+Without MCP, read `https://github.com/nostr-protocol/nips` or its unofficial [mirror](references/nak.md#nips-mirror).
+
+For project development, [maintain NIP support](references/nips.md).
 
 ## Search existing projects before planning
 
