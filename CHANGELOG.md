@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.11.0] - 2026-12-30
+
+### Added
+- [nips.md](skills/nostr/references/nips.md): maintain NIP support documentation in Nostr projects, follow existing project conventions, link to specifications, document implementation scope and partial support, and consult relevant specifications when changing code. Includes an example contributing section.
+
 ## [0.10.0] - 2026-12-28
 
 ### Added
